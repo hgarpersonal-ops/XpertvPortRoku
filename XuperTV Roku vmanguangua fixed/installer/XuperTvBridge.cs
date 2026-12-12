@@ -53,6 +53,7 @@ namespace XuperTvBridge
         private string activeTitle = "";
         private volatile bool activeExited = false;
         private int activeExitCode = 0;
+        private Dictionary<string, string> activeAudioNames = new Dictionary<string, string>();
 
         private static readonly Color BgDark = Color.FromArgb(8, 14, 30);
         private static readonly Color CardBg = Color.FromArgb(15, 25, 48);
@@ -73,7 +74,7 @@ namespace XuperTvBridge
 
         private void InitializeUi()
         {
-            this.Text = "XuperTV · Puente PC (HEVC → H.264) · v47 Edición Manguangua";
+            this.Text = "XuperTV · Puente PC (HEVC → H.264) · v49 Edición Manguangua";
             this.Size = new Size(640, 520);
             this.StartPosition = FormStartPosition.CenterScreen;
             this.BackColor = BgDark;
@@ -381,6 +382,8 @@ namespace XuperTvBridge
             }
             Dictionary<string, string> defaultHeaders = reqObj.ContainsKey("headers") ? ToStrDict(reqObj["headers"]) : new Dictionary<string, string>();
 
+            string audioInfoCsv = reqObj.ContainsKey("audioInfo") && reqObj["audioInfo"] != null ? reqObj["audioInfo"].ToString() : "";
+
             Log(string.Format("Solicitud Roku: {0} ({1} fuentes)", title, urls.Count));
             SetStreamLabel(string.Format("Transmisión activa: preparando {0}...", title));
 
@@ -391,26 +394,41 @@ namespace XuperTvBridge
             {
                 string srcUrl = urls[ui];
                 Dictionary<string, string> hdrs = (ui < headerList.Count && headerList[ui].Count > 0) ? headerList[ui] : defaultHeaders;
-
-                foreach (string enc in encodersToTry)
+                List<AudioTrackInfo> tracks = ProbeAudioTracks(srcUrl, hdrs, audioInfoCsv);
+                if (tracks.Count > 0)
                 {
-                    string sid = Guid.NewGuid().ToString("N").Substring(0, 12);
-                    string dir = Path.Combine(GetBridgeTempRoot(), sid);
-                    Directory.CreateDirectory(dir);
-
-                    if (LaunchTranscode(sid, dir, title, srcUrl, hdrs, enc, startSec))
+                    StringBuilder sbTracks = new StringBuilder();
+                    for (int ti = 0; ti < tracks.Count; ti++)
                     {
-                        string hostHeader = !string.IsNullOrWhiteSpace(reqHost) ? reqHost : (localIp + ":" + DefaultPort);
-                        string playUrl = "http://" + hostHeader + "/hls/" + sid + "/index.m3u8";
-                        Log(string.Format("Listo [{0}] -> {1}", enc, playUrl));
-                        SetStreamLabel(string.Format("Transmitiendo ({0}): {1}", enc, title));
-                        string okJson = ser.Serialize(new { ok = true, sid = sid, playUrl = playUrl, encoder = enc });
-                        SendJson(ns, 200, okJson);
-                        return;
+                        if (ti > 0) sbTracks.Append(", ");
+                        sbTracks.Append(tracks[ti].SrcAudioIndex).Append(":").Append(tracks[ti].DisplayName);
                     }
-                    else
+                    Log("Pistas de audio detectadas (orden): " + sbTracks.ToString());
+                }
+
+                bool[] modes = tracks.Count >= 2 ? new[] { true, false } : new[] { false };
+                foreach (bool tryMulti in modes)
+                {
+                    foreach (string enc in encodersToTry)
                     {
-                        KillActiveStream();
+                        string sid = Guid.NewGuid().ToString("N").Substring(0, 12);
+                        string dir = Path.Combine(GetBridgeTempRoot(), sid);
+                        Directory.CreateDirectory(dir);
+
+                        if (LaunchTranscode(sid, dir, title, srcUrl, hdrs, enc, startSec, tracks, tryMulti))
+                        {
+                            string hostHeader = !string.IsNullOrWhiteSpace(reqHost) ? reqHost : (localIp + ":" + DefaultPort);
+                            string playUrl = "http://" + hostHeader + "/hls/" + sid + "/index.m3u8";
+                            Log(string.Format("Listo [{0}] -> {1}", enc, playUrl));
+                            SetStreamLabel(string.Format("Transmitiendo ({0}): {1}", enc, title));
+                            string okJson = ser.Serialize(new { ok = true, sid = sid, playUrl = playUrl, encoder = enc, audioCount = tracks.Count });
+                            SendJson(ns, 200, okJson);
+                            return;
+                        }
+                        else
+                        {
+                            KillActiveStream();
+                        }
                     }
                 }
             }
@@ -419,7 +437,192 @@ namespace XuperTvBridge
             SendJson(ns, 502, "{\"ok\":false,\"error\":\"transcode_fallo\"}");
         }
 
-        private bool LaunchTranscode(string sid, string dir, string title, string srcUrl, Dictionary<string, string> hdrs, string enc, int startSec)
+        private class AudioTrackInfo
+        {
+            public int SrcAudioIndex;
+            public string IsoLang;
+            public string DisplayName;
+            public int Priority;
+        }
+
+        private static string SanitizeIsoLang(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "und";
+            StringBuilder sb = new StringBuilder();
+            foreach (char c in raw.ToLowerInvariant())
+            {
+                if (c >= 'a' && c <= 'z') sb.Append(c);
+                if (sb.Length >= 3) break;
+            }
+            if (sb.Length == 2)
+            {
+                string two = sb.ToString();
+                if (two == "es") return "spa";
+                if (two == "en") return "eng";
+                if (two == "pt") return "por";
+                if (two == "fr") return "fra";
+                if (two == "ja") return "jpn";
+                if (two == "it") return "ita";
+                if (two == "de") return "deu";
+            }
+            return sb.Length >= 2 ? sb.ToString() : "und";
+        }
+
+        private static void ClassifyAudioTrack(string rawTag, string titleTag, int fallbackNum, out string isoLang, out string displayName, out int priority)
+        {
+            string combined = ((rawTag ?? "") + " " + (titleTag ?? "")).Trim().ToLowerInvariant();
+            if (combined.Contains("latino") || combined.Contains("latam") || combined.Contains("419") || combined.Contains("america"))
+            {
+                isoLang = "spa"; displayName = "Español Latino"; priority = 0; return;
+            }
+            if (combined.Contains("castellano") || combined.Contains("espana") || combined.Contains("españa") || combined.Contains("es-es"))
+            {
+                isoLang = "spa"; displayName = "Español (Castellano)"; priority = 2; return;
+            }
+            if (combined == "es" || combined == "spa" || combined == "esp" || combined.Contains("español") || combined.Contains("espanol") || combined.Contains("spanish") || Regex.IsMatch(combined, @"\b(es|spa|esp)\b"))
+            {
+                isoLang = "spa"; displayName = "Español"; priority = 1; return;
+            }
+            if (combined == "en" || combined == "eng" || combined.Contains("english") || combined.Contains("ingles") || combined.Contains("inglés") || Regex.IsMatch(combined, @"\b(en|eng)\b"))
+            {
+                isoLang = "eng"; displayName = "English"; priority = 3; return;
+            }
+            if (combined == "pt" || combined == "por" || combined.Contains("portug") || combined.Contains("brasil") || combined.Contains("brazil") || Regex.IsMatch(combined, @"\b(pt|por|pt-br)\b"))
+            {
+                isoLang = "por"; displayName = "Português"; priority = 5; return;
+            }
+            if (combined.Contains("fr") || combined.Contains("fra") || combined.Contains("fre") || combined.Contains("french"))
+            {
+                isoLang = "fra"; displayName = "Français"; priority = 4; return;
+            }
+            if (combined.Contains("jpn") || combined.Contains("jap") || combined == "ja")
+            {
+                isoLang = "jpn"; displayName = "Japonés"; priority = 4; return;
+            }
+            isoLang = SanitizeIsoLang(rawTag);
+            displayName = isoLang == "und" ? ("Audio " + fallbackNum) : isoLang.ToUpperInvariant();
+            priority = 4;
+        }
+
+        private List<AudioTrackInfo> ProbeAudioTracks(string srcUrl, Dictionary<string, string> hdrs, string audioInfoCsv)
+        {
+            List<AudioTrackInfo> list = new List<AudioTrackInfo>();
+            try
+            {
+                StringBuilder hdrArg = new StringBuilder();
+                foreach (var kv in hdrs)
+                {
+                    hdrArg.Append(kv.Key).Append(": ").Append(kv.Value).Append("\r\n");
+                }
+                string escapedHdr = hdrArg.ToString().Replace("\"", "\\\"");
+                string hdrOpt = string.IsNullOrEmpty(escapedHdr) ? "" : string.Format("-headers \"{0}\" ", escapedHdr);
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = ffmpegPath,
+                    Arguments = string.Format("-hide_banner {0}-i \"{1}\"", hdrOpt, srcUrl),
+                    UseShellExecute = false,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = false,
+                    CreateNoWindow = true
+                };
+
+                List<string> lines = new List<string>();
+                using (ManualResetEvent errDone = new ManualResetEvent(false))
+                using (Process p = new Process { StartInfo = psi })
+                {
+                    p.ErrorDataReceived += (s, ev) =>
+                    {
+                        if (ev.Data == null) { try { errDone.Set(); } catch { } return; }
+                        lock (lines) lines.Add(ev.Data);
+                    };
+                    p.Start();
+                    p.BeginErrorReadLine();
+                    if (!p.WaitForExit(6000))
+                    {
+                        try { p.Kill(); } catch { }
+                    }
+                    else
+                    {
+                        p.WaitForExit();
+                    }
+                    errDone.WaitOne(1000);
+                }
+
+                string[] hints = string.IsNullOrWhiteSpace(audioInfoCsv)
+                    ? new string[0]
+                    : audioInfoCsv.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+
+                int aIdx = 0;
+                AudioTrackInfo current = null;
+                string curRaw = "";
+                string curTitle = "";
+
+                Action flushCur = () =>
+                {
+                    if (current == null) return;
+                    string hint = (current.SrcAudioIndex < hints.Length) ? hints[current.SrcAudioIndex].Trim() : "";
+                    string bestRaw = (!string.IsNullOrEmpty(curRaw) && curRaw != "und" && curRaw != "unk") ? curRaw : hint;
+                    string iso, disp;
+                    int prio;
+                    ClassifyAudioTrack(bestRaw, curTitle, current.SrcAudioIndex + 1, out iso, out disp, out prio);
+                    current.IsoLang = iso;
+                    current.DisplayName = disp;
+                    current.Priority = prio;
+                    list.Add(current);
+                    current = null;
+                };
+
+                Regex rxAudio = new Regex(@"^\s*Stream\s+#0:\d+(?:\[[^\]]*\])?(?:\(([^)]*)\))?:\s*Audio:", RegexOptions.IgnoreCase);
+                Regex rxAnyStream = new Regex(@"^\s*Stream\s+#0:", RegexOptions.IgnoreCase);
+                Regex rxMeta = new Regex(@"^\s*(language|title|handler_name)\s*:\s*(.+)$", RegexOptions.IgnoreCase);
+
+                List<string> snap;
+                lock (lines) snap = new List<string>(lines);
+                foreach (string ln in snap)
+                {
+                    Match ma = rxAudio.Match(ln);
+                    if (ma.Success)
+                    {
+                        flushCur();
+                        current = new AudioTrackInfo { SrcAudioIndex = aIdx };
+                        curRaw = ma.Groups[1].Success ? ma.Groups[1].Value.Trim() : "";
+                        curTitle = "";
+                        aIdx++;
+                        continue;
+                    }
+                    if (current != null && rxAnyStream.IsMatch(ln))
+                    {
+                        flushCur();
+                        continue;
+                    }
+                    if (current != null)
+                    {
+                        Match mm = rxMeta.Match(ln);
+                        if (mm.Success)
+                        {
+                            string k = mm.Groups[1].Value.Trim().ToLowerInvariant();
+                            string v = mm.Groups[2].Value.Trim();
+                            if (k == "language" && (string.IsNullOrEmpty(curRaw) || curRaw == "und" || curRaw == "unk"))
+                                curRaw = v;
+                            else if ((k == "title" || k == "handler_name") && string.IsNullOrEmpty(curTitle))
+                                curTitle = v;
+                        }
+                    }
+                }
+                flushCur();
+            }
+            catch { }
+
+            list.Sort((a, b) =>
+            {
+                int cmp = a.Priority.CompareTo(b.Priority);
+                return cmp != 0 ? cmp : a.SrcAudioIndex.CompareTo(b.SrcAudioIndex);
+            });
+            if (list.Count > 4) list.RemoveRange(4, list.Count - 4);
+            return list;
+        }
+
+        private bool LaunchTranscode(string sid, string dir, string title, string srcUrl, Dictionary<string, string> hdrs, string enc, int startSec, List<AudioTrackInfo> tracks, bool multiAudio)
         {
             KillActiveStream();
 
@@ -444,15 +647,53 @@ namespace XuperTvBridge
             }
 
             string seekArg = startSec > 0 ? string.Format("-ss {0} ", startSec) : "";
-            string segTpl = Path.Combine(dir, "seg_%05d.ts");
             string m3u8Path = Path.Combine(dir, "index.m3u8");
             string escapedHdr = hdrArg.ToString().Replace("\"", "\\\"");
+            string hdrOpt = string.IsNullOrEmpty(escapedHdr) ? "" : string.Format("-headers \"{0}\" ", escapedHdr);
 
-            string args = string.Format(
-                "-hide_banner -y -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2 -headers \"{0}\" {1}-i \"{2}\" " +
-                "-map 0:v:0 -map 0:a:0? {3} -c:a aac -ac 2 -b:a 192k " +
-                "-f hls -hls_time 2 -hls_list_size 0 -hls_playlist_type event -hls_segment_filename \"{4}\" \"{5}\"",
-                escapedHdr, seekArg, srcUrl, vEncArgs, segTpl, m3u8Path);
+            Dictionary<string, string> audioNamesMap = new Dictionary<string, string>();
+            string args;
+            if (multiAudio && tracks != null && tracks.Count >= 2)
+            {
+                StringBuilder mapSb = new StringBuilder("-map 0:v:0 ");
+                StringBuilder vsmSb = new StringBuilder();
+                Dictionary<string, int> nameCounts = new Dictionary<string, int>();
+
+                for (int i = 0; i < tracks.Count; i++)
+                {
+                    AudioTrackInfo tr = tracks[i];
+                    mapSb.Append(string.Format("-map 0:a:{0} ", tr.SrcAudioIndex));
+                    if (i > 0) vsmSb.Append(" ");
+                    vsmSb.Append(string.Format("a:{0},agroup:aud,language:{1},default:{2}", i, tr.IsoLang, i == 0 ? "yes" : "no"));
+
+                    string disp = tr.DisplayName;
+                    int cnt = 0;
+                    nameCounts.TryGetValue(disp, out cnt);
+                    cnt++;
+                    nameCounts[disp] = cnt;
+                    if (cnt > 1) disp = disp + " " + cnt;
+                    audioNamesMap["audio_" + i] = disp;
+                }
+                vsmSb.Append(" v:0,agroup:aud,name:video");
+
+                string segTpl = Path.Combine(dir, "seg_%v_%05d.ts");
+                string streamTpl = Path.Combine(dir, "stream_%v.m3u8");
+                args = string.Format(
+                    "-hide_banner -y -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2 {0}{1}-i \"{2}\" " +
+                    "{3}{4} -c:a aac -ac 2 -ar 48000 -b:a 192k " +
+                    "-f hls -hls_time 2 -hls_list_size 0 -hls_playlist_type event -master_pl_name index.m3u8 -var_stream_map \"{5}\" -hls_segment_filename \"{6}\" \"{7}\"",
+                    hdrOpt, seekArg, srcUrl, mapSb.ToString(), vEncArgs, vsmSb.ToString(), segTpl, streamTpl);
+            }
+            else
+            {
+                int bestAudIdx = (tracks != null && tracks.Count > 0) ? tracks[0].SrcAudioIndex : 0;
+                string segTpl = Path.Combine(dir, "seg_%05d.ts");
+                args = string.Format(
+                    "-hide_banner -y -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2 {0}{1}-i \"{2}\" " +
+                    "-map 0:v:0 -map 0:a:{3}? {4} -c:a aac -ac 2 -ar 48000 -b:a 192k " +
+                    "-f hls -hls_time 2 -hls_list_size 0 -hls_playlist_type event -hls_segment_filename \"{5}\" \"{6}\"",
+                    hdrOpt, seekArg, srcUrl, bestAudIdx, vEncArgs, segTpl, m3u8Path);
+            }
 
             ProcessStartInfo psi = new ProcessStartInfo
             {
@@ -473,6 +714,7 @@ namespace XuperTvBridge
                 activeTitle = title;
                 activeExited = false;
                 activeExitCode = 0;
+                activeAudioNames = audioNamesMap;
             }
 
             string ffLogPath = Path.Combine(GetBridgeTempRoot(), "last_ffmpeg.log");
@@ -499,15 +741,18 @@ namespace XuperTvBridge
             proc.Start();
             proc.BeginErrorReadLine();
 
-            string firstSegPath = Path.Combine(dir, "seg_00000.ts");
+            string readyPlaylist = multiAudio ? Path.Combine(dir, "stream_video.m3u8") : m3u8Path;
+            string readySeg = multiAudio ? Path.Combine(dir, "seg_video_00000.ts") : Path.Combine(dir, "seg_00000.ts");
+            string readyAudSeg = multiAudio ? Path.Combine(dir, "seg_0_00000.ts") : null;
+
             DateTime deadline = DateTime.UtcNow.AddSeconds(14);
             while (DateTime.UtcNow < deadline && running)
             {
-                if (File.Exists(m3u8Path) && File.Exists(firstSegPath))
+                if (File.Exists(m3u8Path) && File.Exists(readyPlaylist) && File.Exists(readySeg) && (readyAudSeg == null || File.Exists(readyAudSeg)))
                 {
-                    string txt = ReadSharedText(m3u8Path);
+                    string txt = ReadSharedText(readyPlaylist);
                     long segLen = 0;
-                    try { segLen = new FileInfo(firstSegPath).Length; } catch { }
+                    try { segLen = new FileInfo(readySeg).Length; } catch { }
                     if (!string.IsNullOrEmpty(txt) && txt.IndexOf(".ts", StringComparison.OrdinalIgnoreCase) >= 0 && segLen > 2048 && txt.IndexOf("#EXTINF:0.000000", StringComparison.OrdinalIgnoreCase) < 0)
                     {
                         return true;
@@ -515,13 +760,13 @@ namespace XuperTvBridge
                 }
                 if (activeExited)
                 {
-                    Log(string.Format("ffmpeg salió prematuramente (code={0}, enc={1})", activeExitCode, enc));
+                    Log(string.Format("ffmpeg salió prematuramente (code={0}, enc={1}, multi={2})", activeExitCode, enc, multiAudio));
                     return false;
                 }
                 Thread.Sleep(120);
             }
 
-            Log(string.Format("Timeout esperando primer segmento ({0})", enc));
+            Log(string.Format("Timeout esperando primer segmento ({0}, multi={1})", enc, multiAudio));
             return false;
         }
 
@@ -538,6 +783,7 @@ namespace XuperTvBridge
             string file = Path.GetFileName(parts[2]);
 
             string dirNow;
+            Dictionary<string, string> audNames;
             lock (procLock)
             {
                 if (activeSid != sid || string.IsNullOrEmpty(activeDir))
@@ -546,6 +792,7 @@ namespace XuperTvBridge
                     return;
                 }
                 dirNow = activeDir;
+                audNames = activeAudioNames;
             }
 
             string full = Path.Combine(dirNow, file);
@@ -568,6 +815,18 @@ namespace XuperTvBridge
                     body = ReadSharedText(full);
                     if (!string.IsNullOrEmpty(body)) break;
                     Thread.Sleep(30);
+                }
+                if (file.Equals("index.m3u8", StringComparison.OrdinalIgnoreCase) && audNames != null && audNames.Count > 0 && !string.IsNullOrEmpty(body))
+                {
+                    foreach (var kv in audNames)
+                    {
+                        body = body.Replace("NAME=\"" + kv.Key + "\"", "NAME=\"" + kv.Value + "\"");
+                    }
+                    if (!body.Contains("AUTOSELECT="))
+                    {
+                        body = body.Replace("DEFAULT=YES,", "DEFAULT=YES,AUTOSELECT=YES,");
+                        body = body.Replace("DEFAULT=NO,", "DEFAULT=NO,AUTOSELECT=YES,");
+                    }
                 }
                 SendText(ns, 200, "application/vnd.apple.mpegurl", body, "Cache-Control: no-cache\r\n");
             }

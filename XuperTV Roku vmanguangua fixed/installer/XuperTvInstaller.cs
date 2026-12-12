@@ -53,7 +53,7 @@ namespace XuperTvInstaller
 
         private string customZipPath = null;
         private const string EmbeddedZipResourceName = "XuperTV-v3-fixed.zip";
-        private const int EmbeddedBuildVersion = 47;
+        private const int EmbeddedBuildVersion = 49;
         private const string GitHubManifestUrl = "https://raw.githubusercontent.com/hgarpersonal-ops/XpertvPortRoku/main/XuperTV%20Roku%20vmanguangua%20fixed/manifest";
         private static readonly string[] GitHubZipUrls = new[]
         {
@@ -84,7 +84,7 @@ namespace XuperTvInstaller
 
         private void InitializeUi()
         {
-            this.Text = "XuperTV - Compilación v47 Edición Manguangua (by wastrike)";
+            this.Text = "XuperTV - Compilación v49 Edición Manguangua (by wastrike)";
             this.Size = new Size(740, 720);
             this.MinimumSize = new Size(700, 680);
             this.StartPosition = FormStartPosition.CenterScreen;
@@ -101,7 +101,7 @@ namespace XuperTvInstaller
 
             Label lblTitle = new Label
             {
-                Text = "XuperTV  ·  Compilación v47",
+                Text = "XuperTV  ·  Compilación v49",
                 Font = new Font("Segoe UI", 15f, FontStyle.Bold),
                 ForeColor = TextLight,
                 Location = new Point(22, 12),
@@ -233,7 +233,7 @@ namespace XuperTvInstaller
 
             lblZipInfo = new Label
             {
-                Text = HasEmbeddedZip() ? "Paquete integrado: Compilación v47 · Manguangua" : "Ningún paquete seleccionado",
+                Text = HasEmbeddedZip() ? "Paquete integrado: Compilación v49 · Manguangua" : "Ningún paquete seleccionado",
                 ForeColor = SuccessGreen,
                 Location = new Point(14, 44),
                 Size = new Size(340, 24)
@@ -253,7 +253,7 @@ namespace XuperTvInstaller
             btnUseBuiltIn.Click += (s, e) =>
             {
                 customZipPath = null;
-                lblZipInfo.Text = "Paquete integrado: Compilación v47 · Manguangua";
+                lblZipInfo.Text = "Paquete integrado: Compilación v49 · Manguangua";
                 lblZipInfo.ForeColor = SuccessGreen;
             };
             card3.Controls.Add(btnUseBuiltIn);

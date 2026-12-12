@@ -81,12 +81,47 @@ def build_all(copy_desktop: bool = True) -> None:
 
     if copy_desktop and os.path.isdir(DESKTOP):
         for fn in ("XuperTV-v3-fixed.zip", "XuperTV-vManguangua-fixed.zip", "XuperTV-Instalador.exe", "XuperTV-Puente-PC.exe"):
-            shutil.copy2(os.path.join(ROOT, fn), os.path.join(DESKTOP, fn))
+            try:
+                shutil.copy2(os.path.join(ROOT, fn), os.path.join(DESKTOP, fn))
+            except PermissionError:
+                print(f"Aviso: {fn} esta en uso en Desktop, se omitio la copia.")
         print("Copiado a Desktop OK.")
+
+
+def sync_and_push(commit_msg: str) -> None:
+    repo = os.path.join(os.path.expanduser("~"), "Documents", "GitHub", "XpertvPortRoku")
+    git_exe = shutil.which("git") or r"C:\Program Files\Git\cmd\git.exe"
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        raise RuntimeError(f"Repo no encontrado en {repo}")
+    subprocess.run([git_exe, "-C", repo, "pull", "--rebase", "origin", "main"], check=True)
+    for fn in ("XuperTV-Instalador.exe", "XuperTV-Puente-PC.exe", "XuperTV-vManguangua-fixed.zip"):
+        shutil.copy2(os.path.join(ROOT, fn), os.path.join(repo, fn))
+    sub = os.path.join(repo, "XuperTV Roku vmanguangua fixed")
+    for top in ("manifest", "source", "components", "images", "rsc"):
+        s = os.path.join(ROOT, top)
+        d = os.path.join(sub, top)
+        if os.path.isfile(s):
+            shutil.copy2(s, d)
+        else:
+            if os.path.isdir(d):
+                shutil.rmtree(d)
+            shutil.copytree(s, d)
+    subprocess.run([git_exe, "-C", repo, "add", "-A"], check=True)
+    st = subprocess.run([git_exe, "-C", repo, "status", "--porcelain"], capture_output=True, text=True, check=True)
+    if not st.stdout.strip():
+        print("Repo ya al dia, nada que commitear.")
+        return
+    subprocess.run([git_exe, "-C", repo, "commit", "-m", commit_msg], check=True)
+    subprocess.run([git_exe, "-C", repo, "push", "origin", "main"], check=True)
+    print("Push a GitHub OK.")
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "dump":
         print(json.dumps(decrypt_kit(), indent=2, ensure_ascii=False))
+    elif len(sys.argv) > 1 and sys.argv[1] == "push":
+        msg = sys.argv[2] if len(sys.argv) > 2 else "Update XuperTV"
+        build_all(True)
+        sync_and_push(msg)
     else:
         build_all(True)
