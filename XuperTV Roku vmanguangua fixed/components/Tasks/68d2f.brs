@@ -101,6 +101,7 @@ function AccumulateAndBuild() as String
                     m.srcUrl = curUrl
                     m.headers = curHeaders
                 end if
+                exit for
             end if
         end for
         if gotAny then exit for

@@ -53,6 +53,7 @@ sub RunVodDur()
     durSec = Int(Val((diffPts \ 90000&).ToStr()))
     if durSec > 30 and durSec < 43200
         print "[XuperVOD] TS dur exact="; durSec; "s totalBytes="; totalBytes.ToStr().Trim()
+        m.top.totalBytesStr = totalBytes.ToStr().Trim()
         m.top.duration = durSec
     end if
 end sub

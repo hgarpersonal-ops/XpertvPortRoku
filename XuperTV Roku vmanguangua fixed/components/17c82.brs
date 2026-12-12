@@ -78,6 +78,9 @@ sub init()
     m.itemCache   = {}
     m.vodCodecCache = CodecCache_Load()
     m.vodAudioCache = {}
+    m.vodProbeAttempted = {}
+    m.synTransCache = {}
+    m.translateTask = invalid
     m.activeVodCodecKey = ""
     m.codecWarningDlg = invalid
     m.codecPendingIdx = -1
@@ -1178,7 +1181,7 @@ sub RenderLiveCategories()
     heading.width = 385
     heading.height = 50
     help = m.liveCatOverlay.CreateChild("Label")
-    help.text = "↑↓ Elegir carpeta   ·   OK Abrir   ·   Atrás Volver"
+    help.text = "Arriba/Abajo Elegir carpeta   ·   OK Abrir   ·   Atrás Volver"
     help.font = ThemeFont(15, false)
     help.color = THEME_MUTED()
     help.translation = [334, 112]
@@ -1452,7 +1455,7 @@ sub RenderFullLivePanel()
     help.font = ThemeFont(14, false) : help.color = THEME_MUTED()
     backLbl = Tern(m.NAV[m.navIdx].id = "favs", "Atrás Cerrar", "Atrás Categorías")
     if m.fullPanelMode = "channels"
-        help.text = Tern(m.fullPanelFavFocus, "OK Guardar/Quitar Favorito  ·  ◀ Canal", "OK Ver  ·  ▶ Favorito  ·  " + backLbl)
+        help.text = Tern(m.fullPanelFavFocus, "OK Guardar/Quitar Favorito  ·  Izq Canal", "OK Ver  ·  Der Favorito  ·  " + backLbl)
     else
         help.text = "OK Abrir carpeta  ·  Atrás Cerrar"
     end if
@@ -1712,7 +1715,7 @@ sub MakeLiveBrowser()
     catName = "TV"
     if m.catIdx >= 0 and m.catIdx < m.categories.Count() then catName = SafeStr(m.categories[m.catIdx].name)
     title = list.CreateChild("Label")
-    title.text = UCase(catName) + "  •  " + m.items.Count().ToStr() + Tern(m.items.Count() = 1, " CANAL", " CANALES")
+    title.text = UCase(catName) + "  ·  " + m.items.Count().ToStr() + Tern(m.items.Count() = 1, " CANAL", " CANALES")
     title.font = ThemeFont(16, true)
     title.color = Tern(m.NAV[m.navIdx].id = "favs", THEME_GOLD(), THEME_ACCENT_LT())
     title.width = 396
@@ -2033,7 +2036,7 @@ sub MakeEmptyState()
         starEmpty.loadDisplayMode = "scaleToFit"
     else
         icon = g.CreateChild("Label")
-        icon.text = "—"
+        icon.text = "-"
         icon.font = ThemeFont(38, true)
         icon.color = THEME_ACCENT_LT()
         icon.translation = [795, 0]
@@ -2190,7 +2193,7 @@ sub MakeTileGrid(isPoster as Boolean)
         code = ItemCode(it)
         isFav = (code <> "" and m.favs[code] <> invalid)
         name = tile.CreateChild("Label")
-        name.text = SafeStr(it.name)
+        name.text = FormatVodEpisodeTitle(SafeStr(it.name), "", "", true)
         name.font = ThemeFont(20, true)
         name.color = Tern(focused, "0xFFFFFFFF", "0xCBD5E1FF")
         name.translation = [12, tileH]
@@ -2234,12 +2237,12 @@ sub ApplyTileCodecBadge(bg as Object, lbl as Object, codecText as String)
     if codecText = "H.264/AVC"
         bg.blendColor = "0x0A3628EB"
         lbl.color = "0x34D399FF"
-        lbl.text = "H.264 ✓"
+        lbl.text = "H.264 OK"
     else if codecText = "H.265/HEVC"
         if hevcSupported
             bg.blendColor = "0x0A3628EB"
             lbl.color = "0x34D399FF"
-            lbl.text = "HEVC ✓"
+            lbl.text = "HEVC OK"
         else
             bg.blendColor = "0x45121CEB"
             lbl.color = "0xFF6B7DFF"
@@ -2332,10 +2335,17 @@ sub SetupPoster(p as Object, itemOrUri as Dynamic, w as Integer, h as Integer, d
     p.loadWidth = w
     p.loadHeight = h
     p.loadDisplayMode = displayMode
+    p.loadingBitmapUri = "pkg:/images/ui/poster_placeholder.png"
+    p.failedBitmapUri = "pkg:/images/ui/poster_placeholder.png"
     rawUrls = []
     if GetInterface(itemOrUri, "ifString") <> invalid
-        u = SafeStr(itemOrUri).Trim()
+        u = NormalizePosterUrl(itemOrUri)
         if u <> "" then rawUrls.Push(u)
+    else if type(itemOrUri) = "roArray"
+        for each raw in itemOrUri
+            u = NormalizePosterUrl(raw)
+            if u <> "" then rawUrls.Push(u)
+        end for
     else if itemOrUri <> invalid
         rawUrls = ImageUrlsForItem(itemOrUri)
     end if
@@ -2388,29 +2398,63 @@ sub OnPosterLoadStatus(event as Object)
     end if
 end sub
 
+function NormalizePosterUrl(raw as Dynamic) as String
+    if raw = invalid or GetInterface(raw, "ifString") = invalid then return ""
+    u = SafeStr(raw).Trim()
+    if u = "" then return ""
+    if Left(u, 8) = "/public/"
+        u = "https://cmscjw.9np35rfp.xyz" + u
+    end if
+    return u
+end function
+
+function MergePosterUrls(data as Dynamic, item as Dynamic) as Object
+    out = []
+    seen = {}
+    for each src in [data, item]
+        if src <> invalid
+            for each u in ImageUrlsForItem(src)
+                if u <> "" and seen[u] = invalid
+                    seen[u] = true
+                    out.Push(u)
+                end if
+            end for
+        end if
+    end for
+    return out
+end function
+
 function ImageUrlsForItem(it as Object) as Object
     urls = []
     seen = {}
     if it = invalid then return urls
     for each field in ["showIconUrl", "posterUrl", "showPosterUrl", "poster", "image", "iconUrl", "icon", "coverUrl", "cover", "imageUrl", "backdropUrl", "backdrop", "landscapeUrl", "landscape", "wideImage", "bannerImage", "showBackdropUrl"]
         v = it[field]
-        if v <> invalid and GetInterface(v, "ifString") <> invalid
-            u = SafeStr(v).Trim()
-            if u <> "" and seen[u] = invalid
-                seen[u] = true
-                urls.Push(u)
-            end if
+        u = NormalizePosterUrl(v)
+        if u <> "" and seen[u] = invalid
+            seen[u] = true
+            urls.Push(u)
         end if
     end for
     if it.posterList <> invalid and it.posterList.Count() > 0
         icons = []
         others = []
         for each p in it.posterList
-            if p <> invalid and p.fileUrl <> invalid
-                u = SafeStr(p.fileUrl).Trim()
+            if p <> invalid
+                u = ""
+                isIcon = false
+                if GetInterface(p, "ifString") <> invalid
+                    u = NormalizePosterUrl(p)
+                else
+                    for each pf in ["fileUrl", "url", "posterUrl", "imgUrl"]
+                        u = NormalizePosterUrl(p[pf])
+                        if u <> "" then exit for
+                    end for
+                    isIcon = (LCase(SafeStr(p.fileType)) = "icon")
+                end if
                 if u <> "" and seen[u] = invalid
                     seen[u] = true
-                    if LCase(SafeStr(p.fileType)) = "icon"
+                    if isIcon
                         icons.Push(u)
                     else
                         others.Push(u)
@@ -2572,14 +2616,16 @@ sub OnGridCodecProbeTimer(event as Object)
     queue = []
     seenQ = {}
     ' 1) Prioridad: los visibles en pantalla ahora
+    if m.vodProbeAttempted = invalid then m.vodProbeAttempted = {}
     for i = firstIdx to lastIdx
         it = m.items[i]
-        if VodCodecForItem(it) = ""
+        key = VodCodecKey(it)
+        if VodCodecForItem(it) = "" and m.vodProbeAttempted[key] = invalid
             cid = SafeStr(it.contentId)
             if cid <> "" and seenQ[cid] = invalid
                 seenQ[cid] = true
                 queue.Push({
-                    key: VodCodecKey(it),
+                    key: key,
                     id: ItemCode(it),
                     contentId: cid,
                     seriesContentId: Tern(m.seriesMode, m.seriesContentId, ""),
@@ -2594,12 +2640,13 @@ sub OnGridCodecProbeTimer(event as Object)
     if bgList = invalid or bgList.Count() = 0 then bgList = m.items
     for each it in bgList
         if queue.Count() >= 30 then exit for
-        if VodCodecForItem(it) = ""
+        key = VodCodecKey(it)
+        if VodCodecForItem(it) = "" and m.vodProbeAttempted[key] = invalid
             cid = SafeStr(it.contentId)
             if cid <> "" and seenQ[cid] = invalid
                 seenQ[cid] = true
                 queue.Push({
-                    key: VodCodecKey(it),
+                    key: key,
                     id: ItemCode(it),
                     contentId: cid,
                     seriesContentId: Tern(m.seriesMode, m.seriesContentId, ""),
@@ -2613,6 +2660,12 @@ sub OnGridCodecProbeTimer(event as Object)
 end sub
 
 sub StartGridCodecProbe(queue as Object)
+    if m.vodProbeAttempted = invalid then m.vodProbeAttempted = {}
+    for each qItem in queue
+        if qItem <> invalid and SafeStr(qItem.key) <> ""
+            m.vodProbeAttempted[SafeStr(qItem.key)] = true
+        end if
+    end for
     m.codecProbeGen = m.codecProbeGen + 1
     if m.codecProbeTask <> invalid
         m.codecProbeTask.UnobserveField("probeResult")
@@ -2640,9 +2693,11 @@ sub OnGridCodecProbeDone(event as Object)
     end if
     bgList = m.rawItems
     if bgList = invalid or bgList.Count() = 0 then bgList = m.items
+    if m.vodProbeAttempted = invalid then m.vodProbeAttempted = {}
     hasPending = false
     for each it in bgList
-        if VodCodecForItem(it) = "" and SafeStr(it.contentId) <> ""
+        key = VodCodecKey(it)
+        if VodCodecForItem(it) = "" and SafeStr(it.contentId) <> "" and m.vodProbeAttempted[key] = invalid
             hasPending = true
             exit for
         end if
@@ -2756,7 +2811,13 @@ function VodTextValue(primary as Dynamic, secondary as Dynamic, keys as Object) 
     return SafeStr(value)
 end function
 function VodSynopsis(item as Object, data as Dynamic) as String
-    synKeys = ["synopsis", "summary", "description", "introduce", "introduction", "plot", "programDesc", "brief", "story", "remark"]
+    cid = ""
+    if item <> invalid then cid = SafeStr(item.contentId)
+    if cid = "" and data <> invalid then cid = SafeStr(data.contentId)
+    if cid <> "" and m.synTransCache <> invalid and m.synTransCache[cid] <> invalid
+        return m.synTransCache[cid]
+    end if
+    synKeys = ["synopsisEs", "descriptionEs", "esDescription", "introductionEs", "synopsis", "summary", "description", "introduce", "introduction", "plot", "programDesc", "brief", "story", "remark"]
     txt = VodTextValue(data, item, synKeys)
     if txt = "" and m.vodDetailMode = "episode"
         txt = VodTextValue(m.vodDetailSeriesData, m.vodDetailSeries, synKeys)
@@ -2778,6 +2839,56 @@ function VodSynopsis(item as Object, data as Dynamic) as String
     end if
     return txt
 end function
+function LooksEnglish(txt as String) as Boolean
+    if Len(txt) < 20 then return false
+    low = LCase(txt)
+    for each ch in ["á", "é", "í", "ó", "ú", "ñ", "¿", "¡"]
+        if Instr(1, low, ch) > 0 then return false
+    end for
+    norm = " " + low.Replace(Chr(10), " ").Replace(".", " ").Replace(",", " ").Replace(";", " ").Replace(":", " ").Replace("!", " ").Replace("?", " ") + " "
+    enHits = 0
+    for each w in [" the ", " and ", " with ", " from ", " his ", " her ", " their ", " when ", " after ", " who ", " into ", " that ", " this ", " for ", " has ", " have ", " was ", " were ", " an ", " in ", " of "]
+        if Instr(1, norm, w) > 0 then enHits = enHits + 1
+    end for
+    esHits = 0
+    for each w in [" el ", " la ", " los ", " las ", " un ", " una ", " del ", " con ", " por ", " para ", " que ", " su ", " sus ", " pero ", " como ", " tras ", " en ", " de "]
+        if Instr(1, norm, w) > 0 then esHits = esHits + 1
+    end for
+    return (enHits >= 2 and enHits > esHits)
+end function
+sub MaybeTranslateSynopsis(cid as String, txt as String)
+    if cid = "" or txt = "" then return
+    if m.synTransCache = invalid then m.synTransCache = {}
+    if m.synTransCache[cid] <> invalid then return
+    if not LooksEnglish(txt) then return
+    if m.translateTask <> invalid
+        m.translateTask.UnobserveField("translated")
+        m.translateTask.control = "STOP"
+        m.translateTask = invalid
+    end if
+    t = CreateObject("roSGNode", "TranslateTask")
+    if t = invalid then return
+    t.contentId = cid
+    t.text = txt
+    t.ObserveField("translated", "OnSynopsisTranslated")
+    m.translateTask = t
+    t.control = "RUN"
+end sub
+sub OnSynopsisTranslated(event as Object)
+    src = event.GetRoSGNode()
+    if src = invalid then return
+    tr = SafeStr(event.GetData()).Trim()
+    cid = SafeStr(src.contentId)
+    if cid = "" or tr = "" then return
+    if m.synTransCache = invalid then m.synTransCache = {}
+    m.synTransCache[cid] = tr
+    if m.vodDetailMode <> ""
+        curItem = Tern(m.vodDetailMode = "series", m.vodDetailSeries, m.vodDetailItem)
+        if curItem <> invalid and SafeStr(curItem.contentId) = cid
+            RenderVodDetail()
+        end if
+    end if
+end sub
 function VodSecondaryLine(item as Object, data as Dynamic) as String
     out = ""
     year = VodTextValue(data, item, ["releaseYear", "year", "premiereYear", "publishYear", "releaseTime"])
@@ -2816,12 +2927,12 @@ sub AddVodTechnicalTags(root as Object, item as Object, data as Dynamic, x as In
     duration = VodTextValue(data, item, ["duration", "timeLen", "totalTime", "playTime", "length"])
     hevcSupported = (m.top.hardwareInfo <> invalid and m.top.hardwareInfo.hevc = true)
     if codec = "H.264/AVC"
-        x = AddVodTag(root, "H.264/AVC · Compatible ✓", x, y, "0x2E1065EA", "0xD8B4FEFF")
+        x = AddVodTag(root, "H.264/AVC · Compatible OK", x, y, "0x2E1065EA", "0xD8B4FEFF")
     else if codec = "H.265/HEVC"
         if hevcSupported
-            x = AddVodTag(root, "H.265/HEVC · Compatible ✓", x, y, "0x2E1065EA", "0xD8B4FEFF")
+            x = AddVodTag(root, "H.265/HEVC · Compatible OK", x, y, "0x2E1065EA", "0xD8B4FEFF")
         else
-            x = AddVodTag(root, "H.265/HEVC · Solo Roku 4K ✕", x, y, "0x45121CFF", "0xFF6B7DFF")
+            x = AddVodTag(root, "H.265/HEVC · Solo Roku 4K NO", x, y, "0x45121CFF", "0xFF6B7DFF")
         end if
     else if codec <> ""
         x = AddVodTag(root, codec, x, y)
@@ -2833,10 +2944,62 @@ sub AddVodTechnicalTags(root as Object, item as Object, data as Dynamic, x as In
     x = AddVodTag(root, duration, x, y)
 end sub
 function EpisodeSeasonKey(ep as Object) as String
-    return VodTextValue(ep, invalid, ["seasonNumber", "season", "seasonNum", "seasonNo", "seriesNo"])
+    s = VodTextValue(ep, invalid, ["seasonNumber", "season", "seasonNum", "seasonNo", "seriesNo", "volumn", "volumnNo", "seasonIndex"])
+    if s = "" and ep <> invalid
+        s = ParseEpisodeCode(SafeStr(ep.name)).season
+    end if
+    return StripLeadingZeros(s)
 end function
 function EpisodeNumberText(ep as Object) as String
-    return VodTextValue(ep, invalid, ["episodeNumber", "episode", "episodeNum", "episodeNo", "seriesEpisode"])
+    e = VodTextValue(ep, invalid, ["episodeNumber", "episode", "episodeNum", "episodeNo", "seriesEpisode"])
+    if e = "" and ep <> invalid
+        e = ParseEpisodeCode(SafeStr(ep.name)).episode
+    end if
+    return StripLeadingZeros(e)
+end function
+function ExtractSeriesEpisodes(ad as Object) as Object
+    if ad = invalid then return []
+    if type(ad.simpleProgramList) = "roArray" and ad.simpleProgramList.Count() > 0
+        return ad.simpleProgramList
+    end if
+    if type(ad.seasonList) = "roArray" and ad.seasonList.Count() > 0
+        flat = []
+        for each sn in ad.seasonList
+            if sn <> invalid
+                snKey = VodTextValue(sn, invalid, ["seasonNumber", "season", "seasonNum", "seasonNo", "seriesNo", "volumn", "volumnNo", "seasonIndex"])
+                snKey = StripLeadingZeros(snKey)
+                snEps = invalid
+                if type(sn.episodeList) = "roArray" and sn.episodeList.Count() > 0
+                    snEps = sn.episodeList
+                else if type(sn.simpleProgramList) = "roArray" and sn.simpleProgramList.Count() > 0
+                    snEps = sn.simpleProgramList
+                else if type(sn.contentList) = "roArray" and sn.contentList.Count() > 0
+                    snEps = sn.contentList
+                end if
+                if snEps <> invalid
+                    for each ep in snEps
+                        if ep <> invalid
+                            if snKey <> "" and EpisodeSeasonKey(ep) = ""
+                                ep.seasonNumber = snKey
+                            end if
+                            flat.Push(ep)
+                        end if
+                    end for
+                end if
+            end if
+        end for
+        if flat.Count() > 0 then return flat
+    end if
+    if type(ad.episodeList) = "roArray" and ad.episodeList.Count() > 0
+        return ad.episodeList
+    end if
+    if type(ad.contentList) = "roArray" and ad.contentList.Count() > 0
+        return ad.contentList
+    end if
+    if type(ad.dramaList) = "roArray" and ad.dramaList.Count() > 0
+        return ad.dramaList
+    end if
+    return []
 end function
 sub BuildVodSeasons(episodes as Object)
     groups = []
@@ -2855,6 +3018,24 @@ sub BuildVodSeasons(episodes as Object)
         end if
         groups[idxValue].episodes.Push(ep)
     end for
+    nGrp = groups.Count()
+    if nGrp > 1
+        for a = 0 to nGrp - 2
+            for b = a + 1 to nGrp - 1
+                ka = SafeStr(groups[a].key)
+                kb = SafeStr(groups[b].key)
+                na = 999999
+                nb = 999999
+                if ka <> "" and Int(Val(ka)) > 0 then na = Int(Val(ka))
+                if kb <> "" and Int(Val(kb)) > 0 then nb = Int(Val(kb))
+                if nb < na
+                    tmpG = groups[a]
+                    groups[a] = groups[b]
+                    groups[b] = tmpG
+                end if
+            end for
+        end for
+    end if
     m.vodDetailSeasons = groups
     if m.vodDetailSeasonIdx >= groups.Count() then m.vodDetailSeasonIdx = 0
     m.vodDetailEpisodeIdx = 0
@@ -2882,6 +3063,7 @@ sub OpenVodDetail(item as Object)
     m.rail.visible = false
     m.vodDetailOverlay.visible = true
     RenderVodDetail()
+    MaybeTranslateSynopsis(SafeStr(item.contentId), VodSynopsis(item, invalid))
     ProbeDetailItemCodec(item, false, "")
     if m.detailTask <> invalid then m.detailTask.control = "STOP"
     m.detailTask = Api_OpTask("itemData", { contentId: SafeStr(item.contentId), itemType: m.vodDetailReqType })
@@ -2912,17 +3094,26 @@ sub OnVodDetailResp(event as Object)
         ad = data.assetData
         if ad = invalid then ad = data
         m.vodDetailData = ad
-        if m.vodDetailMode = "series" and ad.simpleProgramList <> invalid
-            m.vodDetailSeriesData = ad
-            m.vodDetailEpisodes = ad.simpleProgramList
-            for each ep in m.vodDetailEpisodes
-                if FirstImageUrl(ep) = "" then ep.posterUrl = FirstImageUrl(m.vodDetailSeries)
-            end for
-            BuildVodSeasons(m.vodDetailEpisodes)
+        if m.vodDetailMode = "series"
+            seriesEps = ExtractSeriesEpisodes(ad)
+            if seriesEps.Count() > 0
+                m.vodDetailSeriesData = ad
+                m.vodDetailEpisodes = seriesEps
+                for each ep in m.vodDetailEpisodes
+                    if FirstImageUrl(ep) = "" then ep.posterUrl = FirstImageUrl(m.vodDetailSeries)
+                end for
+                BuildVodSeasons(m.vodDetailEpisodes)
+            end if
         end if
     end if
     m.vodDetailLoading = false
     RenderVodDetail()
+    if m.vodDetailMode <> ""
+        curSynItem = Tern(m.vodDetailMode = "series", m.vodDetailSeries, m.vodDetailItem)
+        if curSynItem <> invalid
+            MaybeTranslateSynopsis(SafeStr(curSynItem.contentId), VodSynopsis(curSynItem, m.vodDetailData))
+        end if
+    end if
 end sub
 sub OnVodDetailError(event as Object)
     if m.vodDetailRetried <> true and m.vodDetailItem <> invalid and m.vodDetailMode <> ""
@@ -2938,6 +3129,12 @@ sub OnVodDetailError(event as Object)
     end if
     m.vodDetailLoading = false
     RenderVodDetail()
+    if m.vodDetailMode <> ""
+        curSynItem = Tern(m.vodDetailMode = "series", m.vodDetailSeries, m.vodDetailItem)
+        if curSynItem <> invalid
+            MaybeTranslateSynopsis(SafeStr(curSynItem.contentId), VodSynopsis(curSynItem, m.vodDetailData))
+        end if
+    end if
 end sub
 sub CloseVodDetail()
     if m.detailTask <> invalid then m.detailTask.control = "STOP"
@@ -2946,6 +3143,11 @@ sub CloseVodDetail()
         m.detailProbeTask.UnobserveField("probeResult")
         m.detailProbeTask.control = "STOP"
         m.detailProbeTask = invalid
+    end if
+    if m.translateTask <> invalid
+        m.translateTask.UnobserveField("translated")
+        m.translateTask.control = "STOP"
+        m.translateTask = invalid
     end if
     m.vodDetailMode = ""
     m.vodDetailOverlay.visible = false
@@ -3055,7 +3257,7 @@ sub RenderVodErrorPanel(g as Object)
     back.horizAlign = "center" : back.vertAlign = "center"
     hint = g.CreateChild("Label")
     hint.translation = [430, 844] : hint.width = 1060 : hint.height = 30
-    hint.text = "◀ ▶ Elegir  ·  OK Confirmar  ·  Atrás Volver a detalles"
+    hint.text = "Izq/Der Elegir  ·  OK Confirmar  ·  Atrás Volver a detalles"
     hint.font = ThemeFont(16, false) : hint.color = THEME_MUTED()
 end sub
 sub RenderVodPlayableDetail(g as Object)
@@ -3068,12 +3270,17 @@ sub RenderVodPlayableDetail(g as Object)
     pPurp.translation = [100, 88] : pPurp.width = 408 : pPurp.height = 608 : pPurp.color = "0x4F01A3DD"
     pBg = g.CreateChild("Rectangle")
     pBg.translation = [103, 91] : pBg.width = 402 : pBg.height = 602 : pBg.color = "0x080B14FF"
+    ph = g.CreateChild("Poster")
+    ph.uri = "pkg:/images/ui/poster_placeholder.png"
+    ph.width = 96 : ph.height = 96 : ph.loadWidth = 96 : ph.loadHeight = 96
+    ph.loadDisplayMode = "scaleToFit"
+    ph.translation = [256, 344]
     poster = g.CreateChild("Poster")
     poster.translation = [104, 92]
-    SetupPoster(poster, item, 400, 600, "scaleToFill")
+    SetupPoster(poster, MergePosterUrls(data, item), 400, 600, "scaleToFit")
     title = g.CreateChild("Label")
     title.translation = [560, 104] : title.width = 1190 : title.height = 76
-    title.text = SafeStr(item.name) : title.font = ThemeFont(42, true) : title.color = THEME_TEXT()
+    title.text = FormatVodEpisodeTitle(SafeStr(item.name), EpisodeSeasonKey(item), EpisodeNumberText(item), true) : title.font = ThemeFont(42, true) : title.color = THEME_TEXT()
     title.ellipsisText = "..."
     meta = g.CreateChild("Label")
     meta.translation = [560, 180] : meta.width = 1190 : meta.height = 38
@@ -3131,9 +3338,14 @@ sub RenderVodSeriesDetail(g as Object)
     pPurp.translation = [100, 88] : pPurp.width = 268 : pPurp.height = 398 : pPurp.color = "0x4F01A3DD"
     pBg = g.CreateChild("Rectangle")
     pBg.translation = [103, 91] : pBg.width = 262 : pBg.height = 392 : pBg.color = "0x080B14FF"
+    ph = g.CreateChild("Poster")
+    ph.uri = "pkg:/images/ui/poster_placeholder.png"
+    ph.width = 84 : ph.height = 84 : ph.loadWidth = 84 : ph.loadHeight = 84
+    ph.loadDisplayMode = "scaleToFit"
+    ph.translation = [192, 245]
     poster = g.CreateChild("Poster")
     poster.translation = [104, 92]
-    SetupPoster(poster, item, 260, 390, "scaleToFill")
+    SetupPoster(poster, MergePosterUrls(data, item), 260, 390, "scaleToFit")
     title = g.CreateChild("Label")
     title.translation = [410, 96] : title.width = 1340 : title.height = 68
     title.text = SafeStr(item.name) : title.font = ThemeFont(38, true) : title.color = THEME_TEXT()
@@ -3212,8 +3424,10 @@ sub RenderVodSeriesDetail(g as Object)
         thumb.translation = [482, y + 6]
         SetupPoster(thumb, ep, 86, 50, "scaleToFill")
         epNo = EpisodeNumberText(ep)
-        epName = SafeStr(ep.name)
-        if epNo <> "" then epName = "E" + epNo + "  ·  " + epName
+        epName = FormatVodEpisodeTitle(SafeStr(ep.name), EpisodeSeasonKey(ep), epNo, false)
+        if Left(epName, 10) <> "Temporada " and Left(epName, 9) <> "Episodio " and epNo <> ""
+            epName = "Episodio " + StripLeadingZeros(epNo) + "  ·  " + epName
+        end if
         label = g.CreateChild("Label")
         label.translation = [586, y] : label.width = 820 : label.height = 62
         label.text = epName : label.font = ThemeFont(17, focused) : label.color = "0xFFFFFFFF"
@@ -3368,7 +3582,7 @@ sub OnEpisodesResp(event as Object)
     if data <> invalid
         ad = data.assetData
         if ad = invalid then ad = data
-        if ad.simpleProgramList <> invalid then eps = ad.simpleProgramList
+        eps = ExtractSeriesEpisodes(ad)
     end if
     for each e in eps
         if FirstImageUrl(e) = "" then e.posterUrl = m.seriesPoster
@@ -3405,6 +3619,15 @@ sub OpenItem(idx as Integer)
         RenderGrid()
         return
     end if
+    if IsLocked(it) and not m.adultUnlocked
+        m.adultPendingIdx = idx
+        if not v4a10()
+            PinShowCreate()   ' primera vez: crear PIN
+        else
+            PinShowVerify()   ' ya tiene PIN: verificar
+        end if
+        return
+    end if
     if vodContext and not m.seriesMode
         OpenVodDetail(it)
         return
@@ -3417,15 +3640,6 @@ sub OpenItem(idx as Integer)
             ShowCodecWarning(idx, codec, codecKey)
             return
         end if
-    end if
-    if IsLocked(it) and not m.adultUnlocked
-        m.adultPendingIdx = idx
-        if not v4a10()
-            PinShowCreate()   ' primera vez: crear PIN
-        else
-            PinShowVerify()   ' ya tiene PIN: verificar
-        end if
-        return
     end if
     DoOpenItem(idx)
 end sub
@@ -3480,7 +3694,9 @@ sub StartVodPlayback(it as Object, seriesMode as Boolean, seriesId as String)
     m.liveCatOverlay.visible = false
     m.vodDetailOverlay.visible = false
     m.player.visible = true
-    m.player.channelName = SafeStr(it.name)
+    dispTitle = FormatVodEpisodeTitle(SafeStr(it.name), EpisodeSeasonKey(it), EpisodeNumberText(it), true)
+    m.player.channelName = dispTitle
+    m.player.vodTitle = dispTitle
     rawUrls = ImageUrlsForItem(it)
     if rawUrls.Count() = 0 and m.vodDetailData <> invalid
         rawUrls = ImageUrlsForItem(m.vodDetailData)
@@ -3813,7 +4029,7 @@ sub PinSave(pin as String)
 end sub
 sub PinShowCreate()
     dlg = CreateObject("roSGNode", "PinDialog")
-    dlg.title     = "Contenido +18 — Crear PIN"
+    dlg.title     = "Contenido +18 - Crear PIN"
     dlg.message   = "Escribe un PIN de 4 digitos para proteger este canal."
     dlg.buttons   = ["Aceptar", "Cancelar"]
     m.pinDlg      = dlg
@@ -3840,7 +4056,7 @@ sub OnPinCreateButton(event as Object)
                 m.pinMode = "create_confirm"
                 PinShowCreate()
                 if m.pinDlg <> invalid
-                    m.pinDlg.title = "Contenido +18 — Confirmar PIN"
+                    m.pinDlg.title = "Contenido +18 - Confirmar PIN"
                     m.pinDlg.message = "Repite el PIN de 4 dígitos."
                 end if
             else if pin = m.pinEntry1 and v4a11(pin)
@@ -4502,28 +4718,27 @@ function HandleRemoteKey(key as String) as Boolean
         if navId = "history" and m.gridIdx >= 0 and m.gridIdx < m.items.Count()
             isVod = SafeStr(m.items[m.gridIdx]._historyKind) = "vod"
         end if
+        embeddedLive = (IsLiveSection(navId) and not m.liveFullscreen)
+        if not embeddedLive and key = "options"
+            return false
+        end if
         if IsLiveSection(navId) and m.liveFullscreen
             return HandleFullLiveKey(key)
         end if
-        embeddedLive = (IsLiveSection(navId) and not m.liveFullscreen)
         if embeddedLive
             keepNavigating = true
         else if key = "back"
             ClosePlayer()
-        else if isVod and (key = "OK" or key = "options")
-            m.player.CallFunc("OpenPlayerMenu", "vod")
+        else if isVod and (key = "OK" or key = "left" or key = "right" or key = "up" or key = "down")
+            return m.player.CallFunc("HandleVodBarKey", key)
         else if isVod and key = "play"
             m.player.transport = "playpause"
-        else if isVod and key = "right"
-            m.player.transport = "seekfwd"
-        else if isVod and key = "left"
-            m.player.transport = "seekback"
-        else if isVod and (key = "up" or key = "down")
-            m.player.poke = true
         else if isVod and key = "rewind"
-            m.player.transport = "seekback"
+            m.player.transport = "seekback30"
         else if isVod and key = "fastforward"
-            m.player.transport = "seekfwd"
+            m.player.transport = "seekfwd30"
+        else if isVod and key = "replay"
+            m.player.transport = "seekback"
         else if key = "OK"
             m.player.CallFunc("OpenPlayerMenu", "live")
         else if key = "play"
@@ -4816,6 +5031,13 @@ sub Move(d as String)
                 m.gridIdx = i - cols
                 EnsureRowVisible()
                 RenderGrid()
+            else
+                navId = m.NAV[m.navIdx].id
+                if m.categories.Count() > 0 and not m.seriesMode and navId <> "home" and navId <> "history" and navId <> "search"
+                    m.region = "cats"
+                    RenderCategories()
+                    RenderGrid()
+                end if
             end if
         else if d = "down"
             if i + cols < n

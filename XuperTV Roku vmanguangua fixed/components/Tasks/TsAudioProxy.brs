@@ -44,10 +44,14 @@ sub RunTsProxy()
     m.varTokens = ParseAudioInfoTokens(SafeStr(m.top.audioInfo))
     m.pmtPid = -1
     m.reportedPmt = false
+    m.basePts90k = -1&
     m.stopFlag = false
     m.crcTable = BuildMpeg2CrcTable()
 
     m.top.proxyUrl = "http://127.0.0.1:" + boundPort.ToStr() + "/vod.ts"
+    if m.top.probeMeta = true
+        ProbeUpstreamMeta(m.srcUrl, m.headers)
+    end if
     m.top.ready = true
     print "[XuperTsProxy] listening port="; boundPort; " targetIdx="; m.targetAudioIdx; " audioInfo="; SafeStr(m.top.audioInfo)
 
@@ -89,6 +93,7 @@ function ServeClient(c as Object) as Dynamic
     end if
 
     method = "GET"
+    reqPath = ""
     reqRange = ""
     lines = reqStr.Split(Chr(10))
     if lines.Count() > 0
@@ -96,6 +101,15 @@ function ServeClient(c as Object) as Dynamic
         if parts.Count() > 0 and UCase(parts[0].Trim()) = "HEAD"
             method = "HEAD"
         end if
+        if parts.Count() > 1
+            reqPath = parts[1].Trim()
+        end if
+    end if
+    baseOff = ParseQueryLongParam(reqPath, "sb")
+    if baseOff > 0&
+        baseOff = baseOff - (baseOff mod 188&)
+    else
+        baseOff = 0&
     end if
     for i = 1 to lines.Count() - 1
         ln = lines[i]
@@ -123,16 +137,48 @@ function ServeClient(c as Object) as Dynamic
             if startStr <> "" and IsDigitsOnly(startStr)
                 hasRange = true
                 reqStart = ParseLong(startStr)
-                skipBytes = LongToInt(reqStart mod 188&)
-                if skipBytes > 0
-                    upStart = reqStart - (0& + skipBytes)
-                    upRange = "bytes=" + LongToStr(upStart) + "-" + endStr
+                effStart = baseOff + reqStart
+                skipBytes = LongToInt(effStart mod 188&)
+                upStart = effStart - (0& + skipBytes)
+                if endStr <> "" and IsDigitsOnly(endStr)
+                    upEnd = baseOff + ParseLong(endStr)
+                    upRange = "bytes=" + LongToStr(upStart) + "-" + LongToStr(upEnd)
+                else
+                    upRange = "bytes=" + LongToStr(upStart) + "-"
                 end if
             end if
         end if
+    else if baseOff > 0&
+        upRange = "bytes=" + LongToStr(baseOff) + "-"
     end if
 
-    curUrl = m.srcUrl
+    openRes = OpenUpstreamRequest(m.srcUrl, method, upRange, m.headers)
+    if openRes = invalid
+        SendStringAll(c, "HTTP/1.1 502 Bad Gateway" + Chr(13) + Chr(10) + "Content-Length: 0" + Chr(13) + Chr(10) + "Connection: close" + Chr(13) + Chr(10) + Chr(13) + Chr(10))
+        return invalid
+    end if
+    upSock = openRes.upSock
+    hdrRes = openRes.hdrRes
+
+    respHdr = BuildClientResponseHeaders(hdrRes.rawHeaders, skipBytes, reqStart, hasRange, baseOff)
+    print "[XuperTsProxy] req "; method; " sb="; LongToStr(baseOff); " range="; reqRange; " upRange="; upRange; " -> status="; hdrRes.statusCode; " skip="; skipBytes
+    if not SendStringAll(c, respHdr)
+        upSock.Close()
+        return invalid
+    end if
+
+    if method = "HEAD"
+        upSock.Close()
+        return invalid
+    end if
+
+    nextClient = StreamAndPatch(c, upSock, hdrRes.bodyBytes, hdrRes.bodyLen, skipBytes, baseOff, reqStart)
+    upSock.Close()
+    return nextClient
+end function
+
+function OpenUpstreamRequest(url as String, method as String, upRange as String, headers as Dynamic) as Dynamic
+    curUrl = url
     upSock = invalid
     hdrRes = invalid
     for redir = 0 to 2
@@ -149,11 +195,11 @@ function ServeClient(c as Object) as Dynamic
 
         outReq = method + " " + parsed.path + " HTTP/1.1" + Chr(13) + Chr(10)
         outReq = outReq + "Host: " + parsed.hostHeader + Chr(13) + Chr(10)
-        if m.headers <> invalid
-            for each hk in m.headers
+        if headers <> invalid
+            for each hk in headers
                 hl = LCase(SafeStr(hk))
                 if hl <> "host" and hl <> "range" and hl <> "connection"
-                    outReq = outReq + SafeStr(hk) + ": " + SafeStr(m.headers[hk]) + Chr(13) + Chr(10)
+                    outReq = outReq + SafeStr(hk) + ": " + SafeStr(headers[hk]) + Chr(13) + Chr(10)
                 end if
             end for
         end if
@@ -186,28 +232,82 @@ function ServeClient(c as Object) as Dynamic
             exit for
         end if
     end for
-
-        if upSock = invalid or hdrRes = invalid
-            SendStringAll(c, "HTTP/1.1 502 Bad Gateway" + Chr(13) + Chr(10) + "Content-Length: 0" + Chr(13) + Chr(10) + "Connection: close" + Chr(13) + Chr(10) + Chr(13) + Chr(10))
-            return invalid
-        end if
-
-    respHdr = BuildClientResponseHeaders(hdrRes.rawHeaders, skipBytes, reqStart, hasRange)
-    print "[XuperTsProxy] req "; method; " range="; reqRange; " -> status="; hdrRes.statusCode; " skip="; skipBytes
-    if not SendStringAll(c, respHdr)
-        upSock.Close()
-        return invalid
-    end if
-
-    if method = "HEAD"
-        upSock.Close()
-        return invalid
-    end if
-
-    nextClient = StreamAndPatch(c, upSock, hdrRes.bodyBytes, hdrRes.bodyLen, skipBytes)
-    upSock.Close()
-    return nextClient
+    if upSock = invalid or hdrRes = invalid then return invalid
+    return { upSock: upSock, hdrRes: hdrRes }
 end function
+
+sub ProbeUpstreamMeta(url as String, headers as Dynamic)
+    openRes = OpenUpstreamRequest(url, "GET", "bytes=0-65535", headers)
+    if openRes = invalid then return
+    upSock = openRes.upSock
+    hdrRes = openRes.hdrRes
+    lines = hdrRes.rawHeaders.Split(Chr(10))
+    totalBytesStr = ""
+    fallbackLenStr = ""
+    for i = 1 to lines.Count() - 1
+        ln = lines[i]
+        if Right(ln, 1) = Chr(13) then ln = Left(ln, Len(ln) - 1)
+        col = Instr(1, ln, ":")
+        if col > 0
+            kl = LCase(Left(ln, col - 1).Trim())
+            v = Mid(ln, col + 1).Trim()
+            if kl = "content-range"
+                slash = Instr(1, v, "/")
+                if slash > 0
+                    totStr = Mid(v, slash + 1).Trim()
+                    if IsDigitsOnly(totStr) then totalBytesStr = totStr
+                end if
+            else if kl = "content-length" and hdrRes.statusCode = 200
+                if IsDigitsOnly(v) then fallbackLenStr = v
+            end if
+        end if
+    end for
+    if totalBytesStr = "" then totalBytesStr = fallbackLenStr
+    if totalBytesStr <> ""
+        m.top.contentLengthStr = totalBytesStr
+    end if
+
+    MAX_PROBE = 65536
+    ba = CreateObject("roByteArray")
+    ba[MAX_PROBE] = 0
+    total = 0
+    if hdrRes.bodyLen > 0
+        toCopy = hdrRes.bodyLen
+        if toCopy > MAX_PROBE then toCopy = MAX_PROBE
+        for j = 0 to toCopy - 1
+            ba[j] = hdrRes.bodyBytes[j]
+        end for
+        total = toCopy
+    end if
+    t0 = CreateObject("roTimespan")
+    t0.Mark()
+    while total < MAX_PROBE and t0.TotalMilliseconds() < 3000
+        if m.stopFlag then exit while
+        if upSock.IsReadable()
+            n = upSock.Receive(ba, total, MAX_PROBE - total)
+            if n > 0
+                total = total + n
+            else if n = 0
+                exit while
+            else if not upSock.eWouldBlock()
+                exit while
+            end if
+        else if upSock.IsException()
+            exit while
+        else
+            ProxyWait(25)
+        end if
+    end while
+    upSock.Close()
+    fullLen = total - (total mod 188)
+    if fullLen >= 188
+        pts = ExtractFirstPts90k(ba, fullLen)
+        if pts >= 0&
+            m.basePts90k = pts
+        end if
+    end if
+    print "[XuperTsProxy] ProbeMeta bytes="; totalBytesStr; " read="; total; " basePts90k="; LongToStr(m.basePts90k)
+end sub
 
 function ReadClientHeaders(c as Object) as String
     ba = CreateObject("roByteArray")
@@ -345,12 +445,32 @@ function ReadUpstreamHeaders(s as Object) as Dynamic
     }
 end function
 
-function BuildClientResponseHeaders(rawHdr as String, skipBytes as Integer, reqStart as LongInteger, hasRange as Boolean) as String
+function ParseQueryLongParam(path as String, paramName as String) as LongInteger
+    q = Instr(1, path, "?")
+    if q = 0 then return 0&
+    qs = Mid(path, q + 1)
+    pairs = qs.Split("&")
+    keyEq = LCase(paramName) + "="
+    for each pair in pairs
+        if LCase(Left(pair, Len(keyEq))) = keyEq
+            valStr = Mid(pair, Len(keyEq) + 1).Trim()
+            if valStr <> "" and IsDigitsOnly(valStr)
+                return ParseLong(valStr)
+            end if
+        end if
+    end for
+    return 0&
+end function
+
+function BuildClientResponseHeaders(rawHdr as String, skipBytes as Integer, reqStart as LongInteger, hasRange as Boolean, baseOff = 0& as LongInteger) as String
     CRLF = Chr(13) + Chr(10)
     lines = rawHdr.Split(Chr(10))
     if lines.Count() = 0 then return "HTTP/1.1 502 Bad Gateway" + CRLF + "Connection: close" + CRLF + CRLF
     statusLn = lines[0]
     if Right(statusLn, 1) = Chr(13) then statusLn = Left(statusLn, Len(statusLn) - 1)
+    if baseOff > 0& and not hasRange and Instr(1, statusLn, " 206") > 0
+        statusLn = "HTTP/1.1 200 OK"
+    end if
     out = statusLn + CRLF
     hasType = false
     hasAccept = false
@@ -365,15 +485,48 @@ function BuildClientResponseHeaders(rawHdr as String, skipBytes as Integer, reqS
                 v = Mid(ln, col + 1).Trim()
                 if kl = "connection" or kl = "transfer-encoding" or kl = "keep-alive"
                     ' skip
-                else if kl = "content-length" and skipBytes > 0 and IsDigitsOnly(v)
-                    cl = ParseLong(v) - (0& + skipBytes)
-                    if cl < 0& then cl = 0&
-                    out = out + "Content-Length: " + LongToStr(cl) + CRLF
-                else if kl = "content-range" and skipBytes > 0 and hasRange
-                    ' Rewrite "bytes upStart-end/total" -> "bytes reqStart-end/total"
-                    dash = Instr(1, v, "-")
-                    if dash > 0 and LCase(Left(v, 6)) = "bytes "
-                        out = out + "Content-Range: bytes " + LongToStr(reqStart) + Mid(v, dash) + CRLF
+                else if kl = "content-length"
+                    if baseOff = 0& and not hasRange and IsDigitsOnly(v)
+                        if SafeStr(m.top.contentLengthStr) <> v
+                            m.top.contentLengthStr = v
+                        end if
+                    end if
+                    if skipBytes > 0 and IsDigitsOnly(v)
+                        cl = ParseLong(v) - (0& + skipBytes)
+                        if cl < 0& then cl = 0&
+                        out = out + "Content-Length: " + LongToStr(cl) + CRLF
+                    else
+                        out = out + k + ": " + v + CRLF
+                    end if
+                else if kl = "content-range"
+                    crSlash = Instr(1, v, "/")
+                    if crSlash > 0
+                        crTotStr = Mid(v, crSlash + 1).Trim()
+                        if IsDigitsOnly(crTotStr) and SafeStr(m.top.contentLengthStr) <> crTotStr
+                            m.top.contentLengthStr = crTotStr
+                        end if
+                    end if
+                    if baseOff > 0& and not hasRange
+                        ' Client made a non-Range GET for virtual shifted stream -> omit Content-Range
+                    else if (skipBytes > 0 or baseOff > 0&) and hasRange and LCase(Left(v, 6)) = "bytes "
+                        body = Mid(v, 7).Trim()
+                        dash = Instr(1, body, "-")
+                        slash = Instr(1, body, "/")
+                        if dash > 0 and slash > dash
+                            upEndStr = Mid(body, dash + 1, slash - dash - 1).Trim()
+                            totStr = Mid(body, slash + 1).Trim()
+                            if IsDigitsOnly(upEndStr) and IsDigitsOnly(totStr)
+                                vEnd = ParseLong(upEndStr) - baseOff
+                                vTot = ParseLong(totStr) - baseOff
+                                if vEnd < reqStart then vEnd = reqStart
+                                if vTot < 1& then vTot = 1&
+                                out = out + "Content-Range: bytes " + LongToStr(reqStart) + "-" + LongToStr(vEnd) + "/" + LongToStr(vTot) + CRLF
+                            else
+                                out = out + "Content-Range: bytes " + LongToStr(reqStart) + Mid(v, Instr(1, v, "-")) + CRLF
+                            end if
+                        else
+                            out = out + ln + CRLF
+                        end if
                     else
                         out = out + ln + CRLF
                     end if
@@ -391,7 +544,7 @@ function BuildClientResponseHeaders(rawHdr as String, skipBytes as Integer, reqS
     return out
 end function
 
-function StreamAndPatch(c as Object, upSock as Object, initBytes as Object, initLen as Integer, skipBytes as Integer) as Dynamic
+function StreamAndPatch(c as Object, upSock as Object, initBytes as Object, initLen as Integer, skipBytes as Integer, baseOff = 0& as LongInteger, reqStart = 0& as LongInteger) as Dynamic
     CHUNK = 65536
     workBuf = CreateObject("roByteArray")
     workBuf[CHUNK + 256] = 0
@@ -405,6 +558,7 @@ function StreamAndPatch(c as Object, upSock as Object, initBytes as Object, init
         carry = toCopy
     end if
     firstSkip = skipBytes
+    ptsReported = (reqStart > 0&)
 
     while true
         if m.stopFlag then return invalid
@@ -434,13 +588,32 @@ function StreamAndPatch(c as Object, upSock as Object, initBytes as Object, init
         if carry >= 188
             remBytes = carry mod 188
             fullLen = carry - remBytes
+            if not ptsReported
+                pts = ExtractFirstPts90k(workBuf, fullLen)
+                if pts >= 0&
+                    if baseOff = 0&
+                        if m.basePts90k < 0& then m.basePts90k = pts
+                        ptsReported = true
+                    else if m.basePts90k >= 0&
+                        diff = pts - m.basePts90k
+                        if diff < 0& and (m.basePts90k - pts) > 4294967296&
+                            diff = diff + 8589934592&
+                        end if
+                        if diff >= 0&
+                            m.top.landedPtsSec = diff / 90000.0
+                        end if
+                        ptsReported = true
+                    end if
+                end if
+            end if
             ScanAndPatchChunk(workBuf, fullLen)
             sendStart = firstSkip
             firstSkip = 0
             if sendStart < fullLen
                 resSend = SendBytesNonBlocking(c, workBuf, sendStart, fullLen - sendStart)
-                if resSend <> invalid then return resSend
-                if not c.eOK() then return invalid
+                if type(resSend) = "roStreamSocket" then return resSend
+                if resSend = invalid then exit while
+                if c.IsWritable() = false and not c.eOK() and not c.eWouldBlock() then exit while
             else if sendStart >= fullLen
                 firstSkip = sendStart - fullLen
             end if
@@ -451,7 +624,7 @@ function StreamAndPatch(c as Object, upSock as Object, initBytes as Object, init
         else if eof
             if carry > firstSkip
                 resSend = SendBytesNonBlocking(c, workBuf, firstSkip, carry - firstSkip)
-                if resSend <> invalid then return resSend
+                if type(resSend) = "roStreamSocket" then return resSend
             end if
             exit while
         else if carry > 0
@@ -468,7 +641,8 @@ end function
 function SendBytesNonBlocking(c as Object, buf as Object, offset as Integer, length as Integer) as Dynamic
     curIdx = offset
     remLen = length
-    idleMs = 0
+    idleTs = CreateObject("roTimespan")
+    idleTs.Mark()
     while remLen > 0
         if m.stopFlag then return invalid
         if m.listener.IsReadable()
@@ -480,18 +654,25 @@ function SendBytesNonBlocking(c as Object, buf as Object, offset as Integer, len
         if n > 0
             curIdx = curIdx + n
             remLen = remLen - n
-            idleMs = 0
+            idleTs.Mark()
         else if c.eWouldBlock() or n = 0
-            c.NotifyWritable(true)
-            ProxyWait(30)
-            c.NotifyWritable(false)
-            idleMs = idleMs + 30
-            if idleMs > 15000 then return invalid
+            sleep(10)
+            msg = m.mp.GetMessage()
+            while msg <> invalid
+                if type(msg) = "roSGNodeEvent"
+                    if msg.GetField() = "stopReq" and msg.GetData() = true
+                        m.stopFlag = true
+                    end if
+                end if
+                msg = m.mp.GetMessage()
+            end while
+            if m.stopFlag then return invalid
+            if idleTs.TotalMilliseconds() > 15000 then return invalid
         else
             return invalid
         end if
     end while
-    return invalid
+    return true
 end function
 
 function SendStringAll(s as Object, text as String) as Boolean
@@ -516,6 +697,50 @@ function SendStringAll(s as Object, text as String) as Boolean
         end if
     end while
     return (curIdx >= total)
+end function
+
+function ExtractFirstPts90k(ba as Object, fullLen as Integer) as LongInteger
+    p = 0
+    limit = fullLen
+    if limit > ba.Count() then limit = ba.Count()
+    while p <= limit - 188
+        if ba[p] = &h47
+            b1 = ba[p + 1]
+            if (b1 and &h40) <> 0
+                afc = (ba[p + 3] \ 16) and 3
+                if afc = 1 or afc = 3
+                    payOff = p + 4
+                    if afc = 3
+                        payOff = p + 5 + ba[p + 4]
+                    end if
+                    if payOff + 14 <= p + 188
+                        if ba[payOff] = 0 and ba[payOff + 1] = 0 and ba[payOff + 2] = 1
+                            sid = ba[payOff + 3]
+                            if sid >= &hC0 and sid <= &hEF
+                                flags = ba[payOff + 7]
+                                if (flags and &h80) <> 0
+                                    q = payOff + 9
+                                    b0 = ba[q]
+                                    b2 = ba[q + 2]
+                                    b4 = ba[q + 4]
+                                    if (b0 and &h20) <> 0 and (b0 and 1) = 1 and (b2 and 1) = 1 and (b4 and 1) = 1
+                                        pts = (0& + ((b0 and &h0E) \ 2)) * 1073741824&
+                                        pts = pts + (0& + ba[q + 1]) * 4194304&
+                                        pts = pts + (0& + ((b2 and &hFE) \ 2)) * 32768&
+                                        pts = pts + (0& + ba[q + 3]) * 128&
+                                        pts = pts + (0& + ((b4 and &hFE) \ 2))
+                                        return pts
+                                    end if
+                                end if
+                            end if
+                        end if
+                    end if
+                end if
+            end if
+        end if
+        p = p + 188
+    end while
+    return -1&
 end function
 
 sub ScanAndPatchChunk(buf as Object, fullLen as Integer)

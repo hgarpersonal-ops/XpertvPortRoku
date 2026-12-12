@@ -11,8 +11,8 @@ function Hardware_YesNo(value as Dynamic) as String
 end function
 function Hardware_Mark(value as Dynamic) as String
     if value = invalid then return "?"
-    if value = true then return "✓"
-    return "✕"
+    if value = true then return "OK"
+    return "NO"
 end function
 function Hardware_CodecLabel(raw as Dynamic) as String
     value = LCase(SafeStr(raw)).Replace("_", " ").Replace("-", " ")

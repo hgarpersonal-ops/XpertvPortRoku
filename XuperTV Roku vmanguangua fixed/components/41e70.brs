@@ -186,7 +186,7 @@ sub OnBridgePingResult(event as Object)
     if res <> invalid and res.ok = true
         enc = SafeStr(res.encoder)
         m.status.color = "0x34D399FF"
-        m.status.text = "✓ Puente PC conectado en " + PcBridge_LoadHost() + " (codificador: " + enc + "). Listo para películas HEVC."
+        m.status.text = "OK Puente PC conectado en " + PcBridge_LoadHost() + " (codificador: " + enc + "). Listo para películas HEVC."
     else
         m.status.color = "0xFF5A6EFF"
         m.status.text = "No responde el Puente PC en " + PcBridge_LoadHost() + ". Abre XuperTV-Puente-PC.exe en tu PC (y permite puerto 8787 en Firewall)."

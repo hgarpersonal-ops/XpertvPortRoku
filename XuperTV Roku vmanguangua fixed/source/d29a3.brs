@@ -60,3 +60,73 @@ function HevcDetalle() as String
     if b <> invalid and b.Result = true then out = out + "si" else out = out + "no"
     return out
 end function
+function StripLeadingZeros(s as String) as String
+    res = SafeStr(s).Trim()
+    if res = "" then return ""
+    while Len(res) > 1 and Left(res, 1) = "0"
+        res = Mid(res, 2)
+    end while
+    return res
+end function
+function ParseEpisodeCode(raw as String) as Object
+    txt = SafeStr(raw).Trim()
+    if txt = ""
+        return { found: false, season: "", episode: "", prefix: "" }
+    end if
+    pats = [
+        "(.*?)[\s\-\._]*[tT]\s*(\d{1,2})\s*[_\-\s]+\s*(\d{1,3})\b(.*)",
+        "(.*?)[\s\-\._]*[sS]\s*(\d{1,2})\s*[eE]\s*(\d{1,3})\b(.*)",
+        "(.*?)[\s\-\._]*(\d{1,2})[xX](\d{1,3})\b(.*)"
+    ]
+    for each pat in pats
+        re = CreateObject("roRegex", pat, "i")
+        if re <> invalid
+            mArr = re.Match(txt)
+            if mArr <> invalid and mArr.Count() >= 4
+                pref = SafeStr(mArr[1]).Trim()
+                while Len(pref) > 0
+                    lastCh = Right(pref, 1)
+                    if lastCh = "-" or lastCh = "_" or lastCh = "." or lastCh = ":" or lastCh = " "
+                        pref = Left(pref, Len(pref) - 1)
+                    else
+                        exit while
+                    end if
+                end while
+                sNum = StripLeadingZeros(SafeStr(mArr[2]))
+                eNum = StripLeadingZeros(SafeStr(mArr[3]))
+                return { found: true, season: sNum, episode: eNum, prefix: pref }
+            end if
+        end if
+    end for
+    return { found: false, season: "", episode: "", prefix: txt }
+end function
+function FormatVodEpisodeTitle(rawName as String, seasonHint = "" as String, epHint = "" as String, keepSeriesPrefix = false as Boolean) as String
+    raw = SafeStr(rawName).Trim()
+    parsed = ParseEpisodeCode(raw)
+    sh = SafeStr(seasonHint).Trim()
+    if sh <> ""
+        sNum = StripLeadingZeros(sh)
+    else
+        sNum = parsed.season
+    end if
+    eh = SafeStr(epHint).Trim()
+    if eh <> ""
+        eNum = StripLeadingZeros(eh)
+    else
+        eNum = parsed.episode
+    end if
+    if sNum <> "" and eNum <> ""
+        core = "Temporada " + sNum + ": Episodio " + eNum
+        if keepSeriesPrefix and parsed.prefix <> ""
+            return parsed.prefix + " · " + core
+        end if
+        return core
+    end if
+    if eNum <> ""
+        reEpOnly = CreateObject("roRegex", "^(?:(?:e|ep|episodio)[\s\._\-]*)?\d{1,3}$", "i")
+        if parsed.found or raw = "" or (reEpOnly <> invalid and reEpOnly.IsMatch(raw))
+            return "Episodio " + eNum
+        end if
+    end if
+    return raw
+end function

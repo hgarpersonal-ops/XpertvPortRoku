@@ -29,6 +29,11 @@ sub init()
     m.vodAudioPillLbl= m.top.FindNode("vodAudioPillLbl")
     m.vodPlayIcon    = m.top.FindNode("vodPlayIcon")
     m.vodPauseIcon   = m.top.FindNode("vodPauseIcon")
+    m.vodPlayRing    = m.top.FindNode("vodPlayRing")
+    m.vodPlayPillBg  = m.top.FindNode("vodPlayPillBg")
+    m.vodSettingsRing= m.top.FindNode("vodSettingsRing")
+    m.vodSettingsBg  = m.top.FindNode("vodSettingsBg")
+    m.vodBarFocus    = 0
     m.vodElapsedLbl  = m.top.FindNode("vodElapsedLbl")
     m.vodTotalLbl    = m.top.FindNode("vodTotalLbl")
     m.uiPaused       = false
@@ -42,7 +47,7 @@ sub init()
     m.subCache    = {}
     m.subLangIdx  = -1        ' -1 = apagado
     m.subCueIdx   = 0         ' cursor: última cue mostrada
-    m.subOffset   = 2.0
+    m.subOffset   = 0.0
     m.nativeSubTrack = ""
     m.srtTask     = invalid
     m.slbTask    = invalid
@@ -78,6 +83,10 @@ sub init()
     m.vodMediaCode = ""
     m.vodVariants = []
     m.vodVariantIdx = 0
+    m.prevVodVariantIdx = -1
+    m.prevVodSeekSec = 0
+    m.manualVariantSwitch = false
+    m.isQualitySwitchSeek = false
     m.vodProbeAttempt = 0
     m.vodFallbackTimer = invalid
     m.vodIgnoreTerminal = false
@@ -118,6 +127,15 @@ sub init()
     m.top.ObserveField("statusMessage", "OnStatusMessage")
     m.top.ObserveField("isFavorite", "OnFavoriteChanged")
     m.vodDuration = 0
+    m.vodTotalBytes = 0&
+    m.tsBaseSec = 0
+    m.tsSeekGen = 0
+    m.tsProxyUrl = ""
+    m.tsNeedsBaseDetect = false
+    m.seekTimer = invalid
+    m.seekTargetSec = -1
+    m.seekAccumDelta = 0
+    m.isTsSeekRestart = false
     m.slbCacheData = invalid
     m.slbCacheAt = 0
     m.liveChannelCode = ""
@@ -180,6 +198,7 @@ sub OnDisplayMode(event as Object)
         m.osd.visible = false
         m.liveOsd.visible = false
         m.liveStatus.visible = false
+        if m.subGroup <> invalid then m.subGroup.visible = false
         m.spinner.translation = [832, 410]
     else
         m.playerBg.translation = [0, 0]
@@ -207,8 +226,12 @@ sub OnTransport(event as Object)
         end if
     else if cmd = "seekfwd"
         SeekBy(15)
+    else if cmd = "seekfwd30"
+        SeekBy(30)
     else if cmd = "seekback"
         SeekBy(-15)
+    else if cmd = "seekback30"
+        SeekBy(-30)
     else if cmd = "sublater"
         NudgeSub(0.5)
     else if cmd = "subearlier"
@@ -216,24 +239,111 @@ sub OnTransport(event as Object)
     end if
     if not m.menuOpen then ShowOSD()
 end sub
+function FmtOffset(v as Float) as String
+    tenth = Int(Abs(v) * 10.0 + 0.5)
+    whole = tenth \ 10
+    frac  = tenth mod 10
+    sign = "+"
+    if v < -0.05 then sign = "-"
+    return sign + whole.ToStr() + "." + frac.ToStr() + "s"
+end function
 sub NudgeSub(delta as Float)
     m.subOffset = m.subOffset + delta
+    m.subCueIdx = 0
     RenderSubAt(CurPos())
-    sign = "+"
-    if m.subOffset < 0 then sign = ""
-    FlashAV("Sub sync: " + sign + Str(m.subOffset).Trim() + "s")
+    FlashAV("Sub sync: " + FmtOffset(m.subOffset))
+end sub
+sub CancelPendingSeek()
+    if m.seekTimer <> invalid
+        m.seekTimer.UnobserveField("fire")
+        m.seekTimer.control = "stop"
+        m.seekTimer = invalid
+    end if
+    m.seekTargetSec = -1
+    m.seekAccumDelta = 0
 end sub
 sub SeekBy(secs as Integer)
-    posn = m.video.position
-    if posn = invalid then posn = 0
-    target = posn + secs
-    if target < 0 then target = 0
+    if m.osdMode <> "vod" or m.video = invalid then return
     SyncVodDurationFromVideo()
-    if m.vodDuration > 0 and target > m.vodDuration - 2 then target = m.vodDuration - 2
-    m.video.seek = target
+    if m.seekTargetSec >= 0 and m.seekTimer <> invalid
+        basePos = m.seekTargetSec
+        m.seekAccumDelta = m.seekAccumDelta + secs
+    else
+        basePos = CurPos()
+        m.seekAccumDelta = secs
+    end if
+    target = basePos + secs
+    if target < 0 then target = 0
+    if m.vodDuration > 0 and target > m.vodDuration - 5 then target = m.vodDuration - 5
+    if target < 0 then target = 0
+    m.seekTargetSec = target
     UpdateVodProgress(target)
-    FlashAV(Tern(secs > 0, "Avance +", "Retroceso -") + Abs(secs).ToStr() + "s")
+    if m.seekAccumDelta >= 0
+        FlashAV("Avance +" + m.seekAccumDelta.ToStr() + "s  (" + FmtTime(Int(target)) + ")")
+    else
+        FlashAV("Retroceso -" + Abs(m.seekAccumDelta).ToStr() + "s  (" + FmtTime(Int(target)) + ")")
+    end if
+    if m.seekTimer = invalid
+        m.seekTimer = CreateObject("roSGNode", "Timer")
+        m.seekTimer.duration = 0.35
+        m.seekTimer.repeat = false
+        m.seekTimer.ObserveField("fire", "OnSeekCommitFire")
+    end if
+    m.seekTimer.control = "stop"
+    m.seekTimer.control = "start"
 end sub
+sub OnSeekCommitFire(event as Object)
+    target = m.seekTargetSec
+    delta = m.seekAccumDelta
+    CancelPendingSeek()
+    if target < 0 or m.osdMode <> "vod" or m.video = invalid then return
+    CommitSeek(Int(target), delta)
+end sub
+sub CommitSeek(targetSec as Integer, delta as Integer)
+    m.subCueIdx = 0
+    useTsByteSeek = (m.tsProxyUrl <> "" and m.vodDuration > 0 and m.vodTotalBytes > 0&)
+    print "[XuperSeek] commit delta="; delta; " target="; targetSec; " vodDur="; m.vodDuration; " totalBytes="; m.vodTotalBytes.ToStr().Trim(); " useTsByteSeek="; useTsByteSeek
+    if useTsByteSeek
+        startByte = ComputeTsByteForSec(targetSec, m.vodDuration, m.vodTotalBytes)
+        m.tsSeekGen = m.tsSeekGen + 1
+        m.tsBaseSec = targetSec
+        m.tsNeedsBaseDetect = true
+        m.preserveSubsOnPlay = true
+        m.isTsSeekRestart = true
+        m.spinner.visible = true
+        seekUrl = m.tsProxyUrl + "?sb=" + startByte.ToStr().Trim() + "&g=" + m.tsSeekGen.ToStr()
+        print "[XuperSeek] TS byte-seek url="; seekUrl; " baseSec="; m.tsBaseSec
+        PlayUrl(seekUrl, invalid, false, "ts")
+        UpdateVodProgress(targetSec)
+    else
+        if m.video.HasField("seekMode") then m.video.seekMode = "accurate"
+        m.video.seek = targetSec
+        UpdateVodProgress(targetSec)
+    end if
+end sub
+function ComputeTsByteForSec(targetSec as Integer, durSec as Integer, totalBytes as LongInteger) as LongInteger
+    if targetSec <= 0 or durSec <= 0 or totalBytes <= 0& then return 0&
+    if targetSec >= durSec then targetSec = durSec - 5
+    if targetSec < 0 then targetSec = 0
+    t64 = 0& + targetSec
+    d64 = 0& + durSec
+    q = totalBytes \ d64
+    r = totalBytes mod d64
+    b = (q * t64) + ((r * t64) \ d64)
+    b = b - (b mod 188&)
+    if b < 0& then b = 0&
+    return b
+end function
+function ParseBytesLong(s as String) as LongInteger
+    res = 0&
+    for i = 1 to Len(s)
+        c = Asc(Mid(s, i, 1))
+        if c >= 48 and c <= 57
+            res = res * 10& + (c - 48)
+        end if
+    end for
+    return res
+end function
 sub OnChannelLogoChanged(event as Object)
     u = SafeStr(event.GetData())
     if m.osdLogo <> invalid then m.osdLogo.uri = u
@@ -260,17 +370,32 @@ sub ApplyVodCoverUrls(urls as Dynamic)
         m.vodCoverPoster.uri = SafeStr(m.top.channelLogo)
     end if
 end sub
+function SameStringArray(a as Dynamic, b as Dynamic) as Boolean
+    if a = invalid or b = invalid then return false
+    if a.Count() <> b.Count() then return false
+    for i = 0 to a.Count() - 1
+        if SafeStr(a[i]) <> SafeStr(b[i]) then return false
+    end for
+    return true
+end function
 sub OnVodCoverStatus(event as Object)
     st = SafeStr(event.GetData())
     print "[XuperCover] status="; st; " uri="; SafeStr(m.vodCoverPoster.uri)
     if st <> "failed" then return
-    if m.vodCoverUrls = invalid or m.vodCoverUrls.Count() = 0 then return
-    nextIdx = m.vodCoverIdx + 1
-    if nextIdx < m.vodCoverUrls.Count()
-        m.vodCoverIdx = nextIdx
-        u = SafeStr(m.vodCoverUrls[nextIdx])
-        print "[XuperCover] fallback idx="; nextIdx; " uri="; u
-        m.vodCoverPoster.uri = u
+    if m.vodCoverUrls <> invalid and m.vodCoverUrls.Count() > 0
+        nextIdx = m.vodCoverIdx + 1
+        if nextIdx < m.vodCoverUrls.Count()
+            m.vodCoverIdx = nextIdx
+            u = SafeStr(m.vodCoverUrls[nextIdx])
+            print "[XuperCover] fallback idx="; nextIdx; " uri="; u
+            m.vodCoverPoster.uri = u
+            return
+        end if
+    end if
+    logoFallback = SafeStr(m.top.channelLogo).Trim()
+    if logoFallback <> "" and logoFallback <> SafeStr(m.vodCoverPoster.uri)
+        print "[XuperCover] fallback channelLogo="; logoFallback
+        m.vodCoverPoster.uri = logoFallback
     end if
 end sub
 sub OnVodContentSet(event as Object)
@@ -287,7 +412,12 @@ sub OnVodContentSet(event as Object)
     end if
     m.osdMode = "vod"
     m.pendingVodSeek = 0
+    m.prevVodVariantIdx = -1
+    m.prevVodSeekSec = 0
+    m.manualVariantSwitch = false
+    m.isQualitySwitchSeek = false
     m.preserveSubsOnPlay = false
+    m.subOffset = 0.0
     m.autoAudioPicked = false
     m.manualAudioSet = false
     m.nativeSubTrack = ""
@@ -302,8 +432,17 @@ sub OnVodContentSet(event as Object)
     m.osdChNumber.text = ""
     logoUri = SafeStr(m.top.channelLogo)
     m.osdLogo.uri      = logoUri
-    ApplyVodCoverUrls(m.top.vodPosterUrls)
+    if not SameStringArray(m.vodCoverUrls, m.top.vodPosterUrls)
+        ApplyVodCoverUrls(m.top.vodPosterUrls)
+    end if
     m.vodDuration = 0
+    m.vodTotalBytes = 0&
+    m.tsBaseSec = 0
+    m.tsSeekGen = 0
+    m.tsProxyUrl = ""
+    m.tsNeedsBaseDetect = false
+    m.isTsSeekRestart = false
+    CancelPendingSeek()
     m.liveBadge.visible = false
     m.liveBadgeLbl.visible = false
     m.directoBadge.visible = false
@@ -518,9 +657,10 @@ function VodTrackHeight(mv as Object, tm as Object, qText as String) as Integer
     if h > 0 then return h
     q = LCase(qText)
     if Instr(1, q, "2160") > 0 or Instr(1, q, "4k") > 0 or Instr(1, q, "uhd") > 0 then return 2160
-    if Instr(1, q, "1440") > 0 then return 1440
+    if Instr(1, q, "1440") > 0 or Instr(1, q, "2k") > 0 then return 1440
     if Instr(1, q, "1080") > 0 or Instr(1, q, "fhd") > 0 then return 1080
     if Instr(1, q, "720") > 0 or Instr(1, q, "hd") > 0 then return 720
+    if Instr(1, q, "540") > 0 then return 540
     if Instr(1, q, "480") > 0 or Instr(1, q, "sd") > 0 then return 480
     if Instr(1, q, "360") > 0 then return 360
     return 0
@@ -846,7 +986,7 @@ sub PlayVodUrl()
     m.vodUrls = variant.urls
     m.vodUrlHeaders = variant.urlHeaders
     m.vodHeaders = variant.headers
-    m.vodDuration = variant.duration
+    if variant.duration <> invalid and variant.duration > 0 then m.vodDuration = variant.duration
     if SafeStr(variant.codec) <> "" then m.top.detectedVideoCodec = SafeStr(variant.codec)
     if m.probeTask <> invalid then m.probeTask.control = "STOP"
     m.vodProbeAttempt = m.vodProbeAttempt + 1
@@ -897,20 +1037,7 @@ sub LaunchVodStream(url as String, headers as Dynamic, fmt as String)
     m.tsAudioTracks = invalid
     useProxy = false
     if fmt = "ts" and Left(LCase(url), 7) = "http://"
-        tokens = VodVariantAudioTokens()
-        if tokens.Count() > 1
-            if m.vodTargetAudioIdx >= 0
-                useProxy = true
-            else
-                audStr = ""
-                if m.vodVariants <> invalid and m.vodVariantIdx >= 0 and m.vodVariantIdx < m.vodVariants.Count()
-                    audStr = SafeStr(m.vodVariants[m.vodVariantIdx].audioInfo)
-                end if
-                if AudioTokenPenalty(tokens[0]) > 200 and VodAudioPenalty(audStr) <= 200
-                    useProxy = true
-                end if
-            end if
-        end if
+        useProxy = true
     end if
     if useProxy
         audStr = ""
@@ -947,6 +1074,11 @@ end sub
 sub OnVodDurDone(event as Object)
     src = event.GetRoSGNode()
     if src = invalid or src.generation <> m.vodGen then return
+    tbStr = SafeStr(src.totalBytesStr).Trim()
+    if tbStr <> ""
+        tb = ParseBytesLong(tbStr)
+        if tb > 0& then m.vodTotalBytes = tb
+    end if
     dur = event.GetData()
     if dur <> invalid and dur > 60
         m.vodDuration = dur
@@ -954,6 +1086,15 @@ sub OnVodDurDone(event as Object)
             UpdateVodOsdMeta()
             UpdateVodProgress(CurPos())
         end if
+    end if
+end sub
+sub OnTsProxyContentLength(event as Object)
+    src = event.GetRoSGNode()
+    if src = invalid or src.generation <> m.vodGen then return
+    clStr = SafeStr(event.GetData()).Trim()
+    if clStr <> "" and m.vodTotalBytes <= 0&
+        cl = ParseBytesLong(clStr)
+        if cl > 0& then m.vodTotalBytes = cl
     end if
 end sub
 sub StartTsAudioProxy(url as String, headers as Dynamic, audioInfo as String, targetIdx as Integer)
@@ -968,20 +1109,38 @@ sub StartTsAudioProxy(url as String, headers as Dynamic, audioInfo as String, ta
     t.headers = headers
     t.audioInfo = audioInfo
     t.targetAudioIdx = targetIdx
+    t.probeMeta = (m.pendingVodSeek <> invalid and m.pendingVodSeek > 3)
     t.ObserveField("ready", "OnTsProxyReady")
     t.ObserveField("error", "OnTsProxyError")
     t.ObserveField("detectedTracksJson", "OnTsProxyTracks")
+    t.ObserveField("contentLengthStr", "OnTsProxyContentLength")
+    t.ObserveField("landedPtsSec", "OnTsLandedPts")
     m.tsProxyTask = t
     t.control = "RUN"
 end sub
 sub StopTsProxy()
+    m.tsProxyUrl = ""
     if m.tsProxyTask <> invalid
         m.tsProxyTask.UnobserveField("ready")
         m.tsProxyTask.UnobserveField("error")
         m.tsProxyTask.UnobserveField("detectedTracksJson")
+        m.tsProxyTask.UnobserveField("contentLengthStr")
+        m.tsProxyTask.UnobserveField("landedPtsSec")
         m.tsProxyTask.stopReq = true
         m.tsProxyTask.control = "STOP"
         m.tsProxyTask = invalid
+    end if
+end sub
+sub OnTsLandedPts(event as Object)
+    src = event.GetRoSGNode()
+    if src = invalid or src.generation <> m.vodGen then return
+    sec = event.GetData()
+    if sec <> invalid and sec >= 0 and m.tsNeedsBaseDetect = true
+        m.tsBaseSec = sec
+        print "[XuperSeek] exact PTS baseSec="; m.tsBaseSec
+        if m.osd.visible and m.seekTimer = invalid
+            UpdateVodProgress(CurPos())
+        end if
     end if
 end sub
 sub OnTsProxyReady(event as Object)
@@ -989,6 +1148,19 @@ sub OnTsProxyReady(event as Object)
     if src = invalid or src.generation <> m.vodGen or event.GetData() <> true then return
     pUrl = SafeStr(src.proxyUrl)
     if pUrl <> ""
+        m.tsProxyUrl = pUrl
+        if m.pendingVodSeek <> invalid and m.pendingVodSeek > 3 and m.vodDuration > 0 and m.vodTotalBytes > 0&
+            targetSec = Int(m.pendingVodSeek)
+            m.pendingVodSeek = 0
+            startByte = ComputeTsByteForSec(targetSec, m.vodDuration, m.vodTotalBytes)
+            m.tsSeekGen = m.tsSeekGen + 1
+            m.tsBaseSec = targetSec
+            m.tsNeedsBaseDetect = true
+            m.isTsSeekRestart = true
+            m.isQualitySwitchSeek = true
+            PlayUrl(pUrl + "?sb=" + startByte.ToStr().Trim() + "&g=" + m.tsSeekGen.ToStr(), invalid, false, "ts")
+            return
+        end if
         print "[XuperTsProxy] Play "; pUrl
         PlayUrl(pUrl, invalid, false, "ts")
     end if
@@ -1076,6 +1248,11 @@ sub OnChannelCodeSet(event as Object)
     channelCode = event.GetData()
     if channelCode = "" then return
     ClosePlayerMenu()
+    CancelPendingSeek()
+    m.tsBaseSec = 0
+    m.tsProxyUrl = ""
+    m.vodTotalBytes = 0&
+    m.tsNeedsBaseDetect = false
     m.pendingVodSeek = 0
     m.preserveSubsOnPlay = false
     m.autoAudioPicked = false
@@ -1472,13 +1649,16 @@ sub OnVodUrlSet(event as Object)
     ClosePlayerMenu()
     m.vodGen = m.vodGen + 1
     StopTsProxy()
+    m.subOffset = 0.0
     m.autoAudioPicked = false
     m.manualAudioSet = false
     SetVodPlaybackState("PLAYBACK_LOADING")
     ClearPlaybackError()
     m.osdMode = "vod"
     m.liveOsd.visible = false
-    m.osdTitle.text = m.top.vodTitle
+    vTitle = SafeStr(m.top.vodTitle)
+    if vTitle = "" then vTitle = SafeStr(m.top.channelName)
+    m.osdTitle.text = vTitle
     m.osdCategory.text = "VOD"
     m.osdProgram.text = "Reproduciendo"
     m.osdChNumber.text = ""
@@ -1488,7 +1668,12 @@ sub OnVodUrlSet(event as Object)
     PlayUrl(url, invalid, false)
 end sub
 sub PlayUrl(url as String, headers = invalid as Dynamic, isLive = true as Boolean, fmt = "hls" as String)
-    if m.video.state = "error" or m.video.state = "finished"
+    isSeekRestart = (m.isTsSeekRestart = true)
+    m.isTsSeekRestart = false
+    if isSeekRestart
+        m.vodIgnoreTerminal = true
+        m.video.control = "stop"
+    else if m.video.state = "error" or m.video.state = "finished"
         m.video.control = "stop"
     end if
     if headers <> invalid
@@ -1507,8 +1692,9 @@ sub PlayUrl(url as String, headers = invalid as Dynamic, isLive = true as Boolea
         content.playStart = 0
         m.video.enableTrickPlay = false
     else
-        m.video.enableTrickPlay = true
-        m.video.notificationInterval = 0.1
+        m.video.enableTrickPlay = false
+        if m.video.HasField("seekMode") then m.video.seekMode = "accurate"
+        m.video.notificationInterval = 0.2
         if m.vodDuration > 0 then content.length = m.vodDuration
     end if
     if not isLive and not m.preserveSubsOnPlay
@@ -1516,14 +1702,26 @@ sub PlayUrl(url as String, headers = invalid as Dynamic, isLive = true as Boolea
         m.subLangIdx = -1      ' -1 = subtítulos apagados
     end if
     m.preserveSubsOnPlay = false
-    m.autoAudioPicked = false
-    m.audioDebugCount = -1
-    m.audioDebugLogged = false
-    m.audioIdx = 0
+    if not isSeekRestart
+        m.autoAudioPicked = false
+        m.audioDebugCount = -1
+        m.audioDebugLogged = false
+        m.audioIdx = 0
+        m.tsBaseSec = 0
+        m.tsNeedsBaseDetect = false
+    end if
+    if m.isQualitySwitchSeek = true
+        m.isQualitySwitchSeek = false
+        m.autoAudioPicked = false
+    end if
     if not isLive
-        m.progressFill.width = 0
-        m.progressFill.visible = true
-        UpdateVodProgress(0)
+        if isSeekRestart
+            UpdateVodProgress(m.tsBaseSec)
+        else
+            m.progressFill.width = 0
+            m.progressFill.visible = true
+            UpdateVodProgress(0)
+        end if
     end if
     if isLive then m.acceptLiveVideoEvents = true
     if m.top.displayMode = "fullscreen" then ApplyScreenFormat()
@@ -1550,7 +1748,15 @@ sub CycleSub()
         LoadSub(SafeStr(sub_.url))
     end if
 end sub
+sub StopSrtTask()
+    if m.srtTask <> invalid
+        m.srtTask.UnobserveField("cues")
+        m.srtTask.control = "STOP"
+        m.srtTask = invalid
+    end if
+end sub
 sub SubOff()
+    StopSrtTask()
     m.subCues = []
     m.subCueIdx = 0
     m.subLabel.text = ""
@@ -1559,6 +1765,7 @@ sub SubOff()
 end sub
 sub LoadSub(url as String)
     if url = "" then return
+    StopSrtTask()
     m.subCueIdx = 0
     m.subLabel.text = ""
     m.subShadow.text = ""
@@ -1576,6 +1783,7 @@ sub LoadSub(url as String)
     m.srtTask.control = "RUN"
 end sub
 sub OnSrtParsed(event as Object)
+    if m.subLangIdx < 0 then return
     cues = event.GetData()
     if cues = invalid then cues = []
     if m.subPendingUrl <> invalid then m.subCache[m.subPendingUrl] = cues
@@ -1589,30 +1797,32 @@ sub OnSrtParsed(event as Object)
     m.subGroup.visible = true
     RenderSubAt(CurPos())
 end sub
-function CurPos() as Integer
+function CurPos() as Float
     p = m.video.position
-    if p = invalid then return 0
-    return p
+    if p = invalid then p = 0.0
+    return m.tsBaseSec + p
 end function
-sub RenderSubAt(posn as Integer)
+sub RenderSubAt(posn as Float)
     if m.subLangIdx < 0 or m.subCues.Count() = 0 then return
     look = posn - m.subOffset
     if look < 0 then look = 0
     if m.subCueIdx >= m.subCues.Count() then m.subCueIdx = 0
     if m.subCues[m.subCueIdx].s > look then m.subCueIdx = 0
     txt = ""
+    firstActive = -1
     i = m.subCueIdx
     while i < m.subCues.Count()
         c = m.subCues[i]
         if look < c.s
             exit while
         else if look <= c.e
-            txt = c.t
-            m.subCueIdx = i
-            exit while
+            if firstActive < 0 then firstActive = i
+            if txt <> "" then txt = txt + Chr(10)
+            txt = txt + c.t
         end if
         i = i + 1
     end while
+    if firstActive >= 0 then m.subCueIdx = firstActive
     if m.subLabel.text <> txt
         m.subLabel.text = txt
         m.subShadow.text = txt
@@ -1621,7 +1831,7 @@ end sub
 sub FlashAV(msg as String)
     m.avInfo.text = msg
     m.avInfo.visible = true
-    ShowOSD()
+    if not m.menuOpen then ShowOSD()
     m.avTimer = CreateObject("roSGNode", "Timer")
     m.avTimer.duration = 3
     m.avTimer.repeat = false
@@ -1644,7 +1854,12 @@ sub ShowOSD()
         m.liveOsd.visible = false
         UpdateClock(invalid)
         UpdateVodOsdMeta()
-        UpdateVodProgress(CurPos())
+        if m.seekTimer <> invalid
+            UpdateVodProgress(m.seekTargetSec)
+        else
+            UpdateVodProgress(CurPos())
+        end if
+        UpdateVodBarFocus()
         m.osd.visible = true
         vdLog = 0
         if m.video <> invalid and m.video.duration <> invalid then vdLog = m.video.duration
@@ -1745,7 +1960,7 @@ sub UpdateVodProgress(posn as Dynamic)
         frac = p / m.vodDuration
         if frac < 0 then frac = 0
         if frac > 1 then frac = 1
-        fillW = Int(1112 * frac)
+        fillW = Int(1056 * frac)
         if fillW < 6 and p > 0 then fillW = 6
         m.progressFill.width = fillW
         m.progressFill.visible = true
@@ -1798,6 +2013,18 @@ sub OnVideoState(event as Object)
             return
         end if
     end if
+    if state = "error" and m.osdMode = "vod" and m.manualVariantSwitch = true and m.prevVodVariantIdx >= 0 and m.prevVodVariantIdx <> m.vodVariantIdx
+        revIdx = m.prevVodVariantIdx
+        revSeek = m.prevVodSeekSec
+        m.manualVariantSwitch = false
+        m.prevVodVariantIdx = -1
+        m.prevVodSeekSec = 0
+        m.pendingVodSeek = revSeek
+        FlashAV("Calidad no disponible, volviendo a la anterior")
+        SwitchVodVariantByIndex(revIdx)
+        m.manualVariantSwitch = false
+        return
+    end if
     if state = "error" and m.playingVod = true and IsFormatError()
         CapturePlaybackError()
         m.playingVod = false
@@ -1840,11 +2067,12 @@ sub OnVideoState(event as Object)
     end if
     if state = "playing"
         m.uiPaused = false
+        m.manualVariantSwitch = false
         AutoSelectSpanishAudio()
         if m.osdMode = "vod" and m.pendingVodSeek <> invalid and m.pendingVodSeek > 0
             seekTarget = m.pendingVodSeek
             m.pendingVodSeek = 0
-            m.video.seek = seekTarget
+            if m.tsProxyUrl = "" then m.video.seek = seekTarget
         end if
         if m.osdMode = "vod" and m.osd.visible
             UpdateVodOsdMeta()
@@ -1940,12 +2168,21 @@ end sub
 sub OnPosition(event as Object)
     posn = event.GetData()
     if posn = invalid then posn = 0
-    if m.autoAudioPicked <> true and m.manualAudioSet <> true and posn < 15
+    if m.tsNeedsBaseDetect = true and posn > 0.2
+        if m.tsBaseSec > 5 and posn >= (m.tsBaseSec * 0.65)
+            m.tsBaseSec = 0
+        end if
+        m.tsNeedsBaseDetect = false
+        print "[XuperSeek] landed rawPos="; posn; " tsBaseSec="; m.tsBaseSec; " realPos="; (m.tsBaseSec + posn)
+    end if
+    realPos = m.tsBaseSec + posn
+    if m.autoAudioPicked <> true and m.manualAudioSet <> true and realPos < 15
         AutoSelectSpanishAudio()
     end if
-    RenderSubAt(posn)
+    RenderSubAt(realPos)
+    if m.seekTimer <> invalid then return
     if not m.osd.visible or m.osdMode <> "vod" then return
-    UpdateVodProgress(posn)
+    UpdateVodProgress(realPos)
 end sub
 function FmtTime(s as Integer) as String
     if s < 0 then s = 0
@@ -1961,7 +2198,16 @@ end function
 sub OnControlChanged(event as Object)
     if event.GetData() = "stop"
         ClosePlayerMenu()
+        CancelPendingSeek()
+        m.tsBaseSec = 0
+        m.tsProxyUrl = ""
+        m.vodTotalBytes = 0&
+        m.tsNeedsBaseDetect = false
         m.pendingVodSeek = 0
+        m.prevVodVariantIdx = -1
+        m.prevVodSeekSec = 0
+        m.manualVariantSwitch = false
+        m.isQualitySwitchSeek = false
         m.preserveSubsOnPlay = false
         m.vodGen = m.vodGen + 1
         m.liveGen = m.liveGen + 1
@@ -1984,6 +2230,7 @@ sub OnControlChanged(event as Object)
         m.video.content = invalid
         SubOff()
         m.subLangIdx = -1
+        m.subOffset = 0.0
         m.nativeSubTrack = ""
         if m.bridgeUsed
             m.bridgeUsed = false
@@ -2146,10 +2393,20 @@ function VodQualityShort(v as Object) as String
     return "Automática"
 end function
 
-function VodQualityOptionLabel(v as Object, includeAudio = false as Boolean) as String
+function VodQualityOptionLabel(v as Object, includeAudio = false as Boolean, includeBitrate = false as Boolean) as String
     parts = [VodQualityShort(v)]
     c = SafeStr(v.codec).Trim()
     if c <> "" then parts.Push(c)
+    h = 0
+    if v.height <> invalid then h = Int(v.height)
+    if (includeBitrate or h = 0) and v.bitrateKbps <> invalid and v.bitrateKbps > 0
+        if v.bitrateKbps >= 1000
+            mbps = Int(v.bitrateKbps / 100) / 10.0
+            parts.Push(Str(mbps).Trim() + " Mbps")
+        else
+            parts.Push(Int(v.bitrateKbps).ToStr() + " kbps")
+        end if
+    end if
     if includeAudio
         aud = SafeStr(v.audioInfo).Trim()
         if aud <> "" then parts.Push(LangName(aud))
@@ -2337,25 +2594,56 @@ function GetQualityChoices() as Object
             if aKey <> "" then audSeen[aKey] = true
         end for
         includeAudio = (audSeen.Count() > 1)
+        uniqueEntries = []
+        baseLabelCount = {}
         for i = 0 to m.vodVariants.Count() - 1
             v = m.vodVariants[i]
             mc = SafeStr(v.mediaCode)
             if mc <> "" and seenMc[mc] = invalid
                 seenMc[mc] = true
-                h = 0
-                if v.height <> invalid then h = Int(v.height)
-                sc = 0
-                if v.score <> invalid then sc = Int(v.score)
-                items.Push({
-                    kind: "variant",
-                    varIdx: i,
-                    height: h,
-                    score: sc,
-                    shortLabel: VodQualityShort(v),
-                    label: VodQualityOptionLabel(v, includeAudio),
-                    active: (mc = curMc)
-                })
+                useIdx = i
+                if mc = curMc and m.vodVariantIdx >= 0 and m.vodVariantIdx < m.vodVariants.Count()
+                    useIdx = m.vodVariantIdx
+                    v = m.vodVariants[useIdx]
+                end if
+                bKey = VodQualityShort(v) + "|" + SafeStr(v.codec).Trim()
+                if baseLabelCount[bKey] = invalid
+                    baseLabelCount[bKey] = 1
+                else
+                    baseLabelCount[bKey] = baseLabelCount[bKey] + 1
+                end if
+                uniqueEntries.Push({ varIdx: useIdx, v: v, mc: mc })
             end if
+        end for
+        includeBitrate = false
+        for each bk in baseLabelCount
+            if baseLabelCount[bk] > 1
+                includeBitrate = true
+                exit for
+            end if
+        end for
+        hevcOk = (m.hardwareInfo <> invalid and m.hardwareInfo.hevc = true)
+        hasBridge = (PcBridge_LoadHost() <> "")
+        for each ue in uniqueEntries
+            v = ue.v
+            mc = ue.mc
+            h = 0
+            if v.height <> invalid then h = Int(v.height)
+            sc = 0
+            if v.score <> invalid then sc = Int(v.score)
+            lbl = VodQualityOptionLabel(v, includeAudio, includeBitrate)
+            unsup = (not hevcOk and not Hardware_CodecSupported(m.hardwareInfo, SafeStr(v.codec)) and not hasBridge)
+            if unsup then lbl = lbl + " (Solo 4K / Puente)"
+            items.Push({
+                kind: "variant",
+                varIdx: ue.varIdx,
+                height: h,
+                score: sc,
+                shortLabel: VodQualityShort(v),
+                label: lbl,
+                active: (mc = curMc),
+                unsupported: unsup
+            })
         end for
         n = items.Count()
         if n > 1
@@ -2392,24 +2680,17 @@ end function
 
 function GetSubCfgChoices() as Object
     cfgs = SubSizeConfigs()
-    sign = "+"
-    if m.subOffset < 0 then sign = ""
-    curSync = sign + Str(m.subOffset).Trim() + "s"
+    curSizeName = cfgs[m.subSizeIdx].name
     items = [
-        { kind: "sync", delta: -1.0, label: "Sync -1.0s  (Actual: " + curSync + ")", active: false },
-        { kind: "sync", delta: -0.5, label: "Sync -0.5s  (Actual: " + curSync + ")", active: false },
-        { kind: "sync", delta:  0.5, label: "Sync +0.5s  (Actual: " + curSync + ")", active: false },
-        { kind: "sync", delta:  1.0, label: "Sync +1.0s  (Actual: " + curSync + ")", active: false },
-        { kind: "syncReset", label: "Reiniciar sync (0.0s)", active: (Abs(m.subOffset) < 0.05) }
+        { kind: "sync", delta: -5.0, label: "Adelantar subtítulos (-5.0s)", active: false },
+        { kind: "sync", delta: -1.0, label: "Adelantar subtítulos (-1.0s)", active: false },
+        { kind: "sync", delta: -0.5, label: "Adelantar subtítulos (-0.5s)", active: false },
+        { kind: "sync", delta:  0.5, label: "Retrasar subtítulos (+0.5s)", active: false },
+        { kind: "sync", delta:  1.0, label: "Retrasar subtítulos (+1.0s)", active: false },
+        { kind: "sync", delta:  5.0, label: "Retrasar subtítulos (+5.0s)", active: false },
+        { kind: "syncReset", label: "Reiniciar sync (0.0s)", active: (Abs(m.subOffset) < 0.05) },
+        { kind: "subsizeCycle", label: "Tamaño: " + curSizeName + " (OK cambia)", active: false }
     ]
-    for i = 0 to cfgs.Count() - 1
-        items.Push({
-            kind: "subsize",
-            idx: i,
-            label: "Tamaño: " + cfgs[i].name + " (" + cfgs[i].px.ToStr() + "pt)",
-            active: (i = m.subSizeIdx)
-        })
-    end for
     return items
 end function
 
@@ -2450,20 +2731,20 @@ function BuildPlayerMenuRows() as Object
 
     rows = []
     if m.menuMode = "live"
-        favVal = Tern(m.top.isFavorite = true, "★ En Favoritos", "☆ Agregar")
-        rows.Push({ id: "guide",  label: "Lista de canales",     val: "Abrir guía",     hasSub: false })
-        rows.Push({ id: "audio",  label: "Idioma / Audio",       val: audioVal,         hasSub: true })
-        rows.Push({ id: "subs",   label: "Subtítulos (CC)",      val: subVal,           hasSub: true })
-        rows.Push({ id: "screen", label: "Formato de pantalla",  val: screenVal,        hasSub: true })
-        rows.Push({ id: "fav",    label: "Favorito",             val: favVal,           hasSub: false })
-        rows.Push({ id: "exit",   label: "Salir de TV en vivo",  val: "Inicio",         hasSub: false })
+        favVal = Tern(m.top.isFavorite = true, "En Favoritos", "Agregar")
+        favIcon = Tern(m.top.isFavorite = true, "pkg:/images/ui/star_gold.png", "pkg:/images/ui/star_outline.png")
+        rows.Push({ id: "guide",  icon: "pkg:/images/ui/categories.png", label: "Lista de canales",     val: "Abrir guía",     hasSub: false })
+        rows.Push({ id: "audio",  icon: "pkg:/images/ui/audio.png",      label: "Idioma / Audio",       val: audioVal,         hasSub: true })
+        rows.Push({ id: "subs",   icon: "pkg:/images/ui/subtitles.png",  label: "Subtítulos (CC)",      val: subVal,           hasSub: true })
+        rows.Push({ id: "screen", icon: "pkg:/images/ui/fullscreen.png", label: "Formato de pantalla",  val: screenVal,        hasSub: true })
+        rows.Push({ id: "fav",    icon: favIcon,                         label: "Favorito",             val: favVal,           hasSub: false })
+        rows.Push({ id: "exit",   icon: "pkg:/images/ui/exit.png",       label: "Salir de TV en vivo",  val: "Inicio",         hasSub: false })
     else
         isPaused = (m.video <> invalid and m.video.state = "paused")
-        playVal = Tern(isPaused, "▶ Reanudar", "⏸ Pausar")
+        playVal = Tern(isPaused, "Reanudar", "Pausar")
+        playIcon = Tern(isPaused, "pkg:/images/ui/play.png", "pkg:/images/ui/pause.png")
         cfgs = SubSizeConfigs()
-        sign = "+"
-        if m.subOffset < 0 then sign = ""
-        subCfgVal = sign + Str(m.subOffset).Trim() + "s · " + cfgs[m.subSizeIdx].name
+        subCfgVal = FmtOffset(m.subOffset) + " · " + cfgs[m.subSizeIdx].name
         qItems = GetQualityChoices()
         qVal = ActiveLabelOf(qItems, "Automática")
         if qItems.Count() > 1
@@ -2474,13 +2755,13 @@ function BuildPlayerMenuRows() as Object
                 end if
             end for
         end if
-        rows.Push({ id: "playpause", label: "Reproducción",        val: playVal,   hasSub: false })
-        rows.Push({ id: "quality",   label: "Calidad de video",    val: qVal,      hasSub: true })
-        rows.Push({ id: "audio",     label: "Idioma / Audio",      val: audioVal,  hasSub: true })
-        rows.Push({ id: "subs",      label: "Subtítulos",          val: subVal,    hasSub: true })
-        rows.Push({ id: "subcfg",    label: "Sync y tamaño sub.",  val: subCfgVal, hasSub: true })
-        rows.Push({ id: "screen",    label: "Formato de pantalla", val: screenVal, hasSub: true })
-        rows.Push({ id: "exit",      label: "Salir del video",     val: "Volver",  hasSub: false })
+        rows.Push({ id: "playpause", icon: playIcon,                        label: "Reproducción",        val: playVal,   hasSub: false })
+        rows.Push({ id: "quality",   icon: "pkg:/images/ui/quality.png",    label: "Calidad de video",    val: qVal,      hasSub: true })
+        rows.Push({ id: "audio",     icon: "pkg:/images/ui/audio.png",      label: "Idioma / Audio",      val: audioVal,  hasSub: true })
+        rows.Push({ id: "subs",      icon: "pkg:/images/ui/subtitles.png",  label: "Subtítulos",          val: subVal,    hasSub: true })
+        rows.Push({ id: "subcfg",    icon: "pkg:/images/ui/sliders.png",    label: "Sync y tamaño sub.",  val: subCfgVal, hasSub: true })
+        rows.Push({ id: "screen",    icon: "pkg:/images/ui/fullscreen.png", label: "Formato de pantalla", val: screenVal, hasSub: true })
+        rows.Push({ id: "exit",      icon: "pkg:/images/ui/exit.png",       label: "Salir del video",     val: "Volver",  hasSub: false })
     end if
     return rows
 end function
@@ -2488,11 +2769,27 @@ end function
 sub SwitchVodVariantByIndex(targetIdx as Integer)
     if m.vodVariants = invalid or targetIdx < 0 or targetIdx >= m.vodVariants.Count() then return
     if targetIdx = m.vodVariantIdx then return
+    hevcOk = (m.hardwareInfo <> invalid and m.hardwareInfo.hevc = true)
+    vSel = m.vodVariants[targetIdx]
+    if not hevcOk and not Hardware_CodecSupported(m.hardwareInfo, SafeStr(vSel.codec)) and PcBridge_LoadHost() = ""
+        FlashAV("Tu Roku no soporta " + SafeStr(vSel.codec) + " (usa Puente PC)")
+        return
+    end if
     cur = CurPos()
+    m.prevVodVariantIdx = m.vodVariantIdx
+    m.prevVodSeekSec = cur
+    m.manualVariantSwitch = true
     if cur > 3 then m.pendingVodSeek = cur
     m.preserveSubsOnPlay = (m.subLangIdx >= 0)
     m.vodVariantIdx = targetIdx
     m.vodUrlIdx = 0
+    m.vodTotalBytes = 0&
+    m.tsBaseSec = 0
+    m.tsNeedsBaseDetect = false
+    m.tsActiveAudioIdx = 0
+    m.vodTargetAudioIdx = -1
+    m.manualAudioSet = false
+    m.autoAudioPicked = false
     m.vodIgnoreTerminal = true
     m.playingVod = false
     StopVodDurTask()
@@ -2501,8 +2798,6 @@ sub SwitchVodVariantByIndex(targetIdx as Integer)
     if m.video <> invalid then m.video.control = "stop"
     SetVodPlaybackState("PLAYBACK_LOADING")
     m.spinner.visible = true
-    hevcOk = (m.hardwareInfo <> invalid and m.hardwareInfo.hevc = true)
-    vSel = m.vodVariants[targetIdx]
     if SafeStr(vSel.codec) <> "" then m.top.detectedVideoCodec = SafeStr(vSel.codec)
     UpdateVodOsdMeta()
     if not hevcOk and (vSel.score >= 20000 or not Hardware_CodecSupported(m.hardwareInfo, SafeStr(vSel.codec))) and PcBridge_LoadHost() <> ""
@@ -2589,8 +2884,15 @@ sub ApplySubItemChoice(subMode as String, it as Object)
             NudgeSub(it.delta)
         else if it.kind = "syncReset"
             m.subOffset = 0.0
+            m.subCueIdx = 0
             RenderSubAt(CurPos())
             FlashAV("Sub sync: 0.0s")
+        else if it.kind = "subsizeCycle"
+            cfgs = SubSizeConfigs()
+            m.subSizeIdx = (m.subSizeIdx + 1) mod cfgs.Count()
+            SavePlayerPrefInt("sub_size", m.subSizeIdx)
+            ApplySubSize()
+            FlashAV("Tamaño subtítulos: " + cfgs[m.subSizeIdx].name)
         else if it.kind = "subsize"
             m.subSizeIdx = it.idx
             SavePlayerPrefInt("sub_size", m.subSizeIdx)
@@ -2625,8 +2927,51 @@ sub QuickCycleRow(rowId as String, stepDir as Integer)
     end if
 end sub
 
+sub UpdateVodBarFocus()
+    if m.vodBarFocus = invalid then m.vodBarFocus = 0
+    playFoc = (m.vodBarFocus = 0)
+    setFoc  = (m.vodBarFocus = 1)
+    if m.vodPlayRing <> invalid then m.vodPlayRing.blendColor = Tern(playFoc, "0xFFFFFFFF", "0xFFFFFF38")
+    if m.vodPlayPillBg <> invalid then m.vodPlayPillBg.blendColor = Tern(playFoc, "0x4F01A3FF", "0x1E2438E6")
+    if m.vodSettingsRing <> invalid then m.vodSettingsRing.blendColor = Tern(setFoc, "0xFFFFFFFF", "0xFFFFFF38")
+    if m.vodSettingsBg <> invalid then m.vodSettingsBg.blendColor = Tern(setFoc, "0x4F01A3FF", "0x1E2438E6")
+end sub
+
+function HandleVodBarKey(key as String) as Boolean
+    if key = "options" then return false
+    if m.osdMode <> "vod" then return false
+    if key = "left"
+        m.vodBarFocus = 0
+        ShowOSD()
+        return true
+    else if key = "right"
+        m.vodBarFocus = 1
+        ShowOSD()
+        return true
+    else if key = "up" or key = "down"
+        ShowOSD()
+        return true
+    else if key = "OK"
+        if m.osd.visible = true and m.vodBarFocus = 0
+            if m.video.state = "paused"
+                m.uiPaused = false
+                m.video.control = "resume"
+            else
+                m.uiPaused = true
+                m.video.control = "pause"
+            end if
+            ShowOSD()
+        else
+            OpenPlayerMenu("vod")
+        end if
+        return true
+    end if
+    return false
+end function
+
 function HandleMenuKey(key as String) as Boolean
     if not m.menuOpen then return false
+    if key = "options" then return false
     m.menuRows = BuildPlayerMenuRows()
     if m.menuRows.Count() = 0 then return true
     if m.menuCursor >= m.menuRows.Count() then m.menuCursor = m.menuRows.Count() - 1
@@ -2654,10 +2999,24 @@ function HandleMenuKey(key as String) as Boolean
             m.menuSubCursor = (m.menuSubCursor + 1) mod m.menuSubItems.Count()
             RenderPlayerMenu()
             return true
+        else if key = "play"
+            if m.osdMode = "vod"
+                if m.video.state = "paused"
+                    m.video.control = "resume"
+                else
+                    m.video.control = "pause"
+                end if
+                RenderPlayerMenu()
+            end if
+            return true
         else if key = "OK"
             chosen = m.menuSubItems[m.menuSubCursor]
             subMode = m.menuSubMode
             ApplySubItemChoice(subMode, chosen)
+            if subMode = "quality" and chosen <> invalid and chosen.kind = "variant" and chosen.unsupported <> true
+                ClosePlayerMenu()
+                return true
+            end if
             if subMode <> "subcfg"
                 m.menuSubMode = ""
             end if
@@ -2668,7 +3027,7 @@ function HandleMenuKey(key as String) as Boolean
     end if
 
     curRow = m.menuRows[m.menuCursor]
-    if key = "back" or key = "options"
+    if key = "back"
         ClosePlayerMenu()
         return true
     else if key = "up"
@@ -2737,8 +3096,9 @@ sub RenderPlayerMenu()
     m.playerMenu.visible = true
     m.menuRows = BuildPlayerMenuRows()
 
+    isSubCfg = (m.menuSubMode = "subcfg")
     scrim = m.playerMenu.CreateChild("Rectangle")
-    scrim.width = 1920 : scrim.height = 1080 : scrim.color = "0x05060C99"
+    scrim.width = 1920 : scrim.height = 1080 : scrim.color = Tern(isSubCfg, "0x05060C55", "0x05060C99")
 
     hasSub = (m.menuSubMode <> "")
     MAIN_W = 810
@@ -2746,11 +3106,11 @@ sub RenderPlayerMenu()
     GAP_X  = 24
     TOTAL_W = Tern(hasSub, MAIN_W + GAP_X + SUB_W, MAIN_W)
     PANEL_X = Int((1920 - TOTAL_W) / 2)
-    ROW_H = 66
-    ROW_STEP = 74
+    ROW_H = Tern(isSubCfg, 52, 66)
+    ROW_STEP = Tern(isSubCfg, 58, 74)
     PANEL_H = 176 + m.menuRows.Count() * ROW_STEP
     if PANEL_H < 480 then PANEL_H = 480
-    PANEL_Y = Int((1080 - PANEL_H) / 2)
+    PANEL_Y = Tern(isSubCfg, 48, Int((1080 - PANEL_H) / 2))
 
     panelBorder = m.playerMenu.CreateChild("Poster")
     panelBorder.uri = "pkg:/images/ui/card_white.9.png"
@@ -2767,9 +3127,17 @@ sub RenderPlayerMenu()
     accent = m.playerMenu.CreateChild("Rectangle")
     accent.translation = [PANEL_X + 18, PANEL_Y + 28] : accent.width = 5 : accent.height = 68 : accent.color = THEME_ACCENT()
 
+    hdrIcon = m.playerMenu.CreateChild("Poster")
+    hdrIcon.uri = "pkg:/images/ui/gear.png"
+    hdrIcon.translation = [PANEL_X + 36, PANEL_Y + 32]
+    hdrIcon.width = 26 : hdrIcon.height = 26
+    hdrIcon.loadWidth = 32 : hdrIcon.loadHeight = 32
+    hdrIcon.loadDisplayMode = "scaleToFit"
+    hdrIcon.blendColor = THEME_ACCENT_LT()
+
     hdrTitle = m.playerMenu.CreateChild("Label")
-    hdrTitle.translation = [PANEL_X + 36, PANEL_Y + 26]
-    hdrTitle.width = MAIN_W - 72 : hdrTitle.height = 38
+    hdrTitle.translation = [PANEL_X + 72, PANEL_Y + 26]
+    hdrTitle.width = MAIN_W - 108 : hdrTitle.height = 38
     hdrTitle.text = "MENÚ DE REPRODUCCIÓN"
     hdrTitle.font = FormatMenuText("", 26, true)
     hdrTitle.color = THEME_ACCENT_LT()
@@ -2804,35 +3172,58 @@ sub RenderPlayerMenu()
             rbar.translation = [PANEL_X + 34, ry + 14] : rbar.width = 4 : rbar.height = ROW_H - 28 : rbar.color = "0xFFFFFFFF"
         end if
 
+        iconUri = SafeStr(r.icon)
+        if iconUri <> ""
+            rico = m.playerMenu.CreateChild("Poster")
+            rico.uri = iconUri
+            rico.translation = [PANEL_X + 48, ry + Int((ROW_H - 26) / 2)]
+            rico.width = 26 : rico.height = 26
+            rico.loadWidth = 32 : rico.loadHeight = 32
+            rico.loadDisplayMode = "scaleToFit"
+            if iconUri <> "pkg:/images/ui/star_gold.png"
+                rico.blendColor = Tern(foc, "0xFFFFFFFF", "0xCBD5E1FF")
+            end if
+        end if
+
         rlbl = m.playerMenu.CreateChild("Label")
-        rlbl.translation = [PANEL_X + 48, ry]
-        rlbl.width = 320 : rlbl.height = ROW_H : rlbl.vertAlign = "center"
+        rlbl.translation = [PANEL_X + 86, ry]
+        rlbl.width = 290 : rlbl.height = ROW_H : rlbl.vertAlign = "center"
         rlbl.text = r.label
         rlbl.font = FormatMenuText("", 22, true)
         rlbl.color = "0xFFFFFFFF"
 
         valTxt = SafeStr(r.val)
-        if r.hasSub = true then valTxt = valTxt + "  ▸"
         rval = m.playerMenu.CreateChild("Label")
-        rval.translation = [PANEL_X + 372, ry]
-        rval.width = MAIN_W - 418 : rval.height = ROW_H
+        rval.translation = [PANEL_X + 382, ry]
+        rval.width = Tern(r.hasSub = true, MAIN_W - 448, MAIN_W - 424)
+        rval.height = ROW_H
         rval.vertAlign = "center" : rval.horizAlign = "right" : rval.ellipsisText = "..."
         rval.text = valTxt
         rval.font = FormatMenuText("", 20, foc)
         rval.color = Tern(foc, "0xFFFFFFFF", THEME_ACCENT_LT())
+
+        if r.hasSub = true
+            rchev = m.playerMenu.CreateChild("Poster")
+            rchev.uri = "pkg:/images/ui/chevron_right.png"
+            rchev.translation = [PANEL_X + MAIN_W - 58, ry + Int((ROW_H - 18) / 2)]
+            rchev.width = 18 : rchev.height = 18
+            rchev.loadWidth = 24 : rchev.loadHeight = 24
+            rchev.loadDisplayMode = "scaleToFit"
+            rchev.blendColor = Tern(foc, "0xFFFFFFFF", THEME_ACCENT_LT())
+        end if
     end for
 
     hint = m.playerMenu.CreateChild("Label")
     hint.translation = [PANEL_X + 34, PANEL_Y + PANEL_H - 44]
     hint.width = MAIN_W - 68 : hint.height = 28
-    hint.text = Tern(hasSub, "▲▼ Elegir opción   ·   OK Aplicar   ·   ◀ / Atrás Volver", "▲▼ Elegir   ·   ◀▶ Cambiar rápido   ·   OK Lista   ·   Atrás Cerrar")
+    hint.text = Tern(hasSub, "Arriba/Abajo Elegir   ·   OK Aplicar   ·   Izq / Atrás Volver", "Arriba/Abajo Elegir   ·   Izq/Der Cambiar   ·   OK Lista   ·   Atrás Cerrar")
     hint.font = FormatMenuText("", 18, false)
     hint.color = THEME_MUTED()
 
     if hasSub
         m.menuSubItems = GetSubListForMode(m.menuSubMode)
         SUB_X = PANEL_X + MAIN_W + GAP_X
-        VISIBLE_SUB = 7
+        VISIBLE_SUB = Tern(isSubCfg, 8, 7)
         if m.menuSubCursor >= m.menuSubItems.Count() then m.menuSubCursor = m.menuSubItems.Count() - 1
         if m.menuSubCursor < 0 then m.menuSubCursor = 0
         startS = m.menuSubCursor - Int(VISIBLE_SUB / 2)
@@ -2864,7 +3255,7 @@ sub RenderPlayerMenu()
         subTitleMap = {
             audio: "IDIOMA / AUDIO",
             subs: "SUBTÍTULOS",
-            subcfg: "SYNC Y TAMAÑO SUBTÍTULOS",
+            subcfg: "SYNC SUBS (Actual: " + FmtOffset(m.subOffset) + ")",
             screen: "FORMATO DE PANTALLA",
             quality: "CALIDAD DE VIDEO"
         }
@@ -2893,12 +3284,20 @@ sub RenderPlayerMenu()
             sbg.width = SUB_W - 48 : sbg.height = ROW_H
             sbg.blendColor = Tern(sfoc, THEME_ACCENT(), Tern(sact, "0x2E1065E8", "0x1A2033D8"))
 
-            prefix = Tern(sact, "✓  ", "    ")
+            if sact
+                schk = m.playerMenu.CreateChild("Poster")
+                schk.uri = "pkg:/images/ui/check.png"
+                schk.translation = [SUB_X + 40, sy + Int((ROW_H - 20) / 2)]
+                schk.width = 20 : schk.height = 20
+                schk.loadWidth = 24 : schk.loadHeight = 24
+                schk.loadDisplayMode = "scaleToFit"
+                schk.blendColor = Tern(sfoc, "0xFFFFFFFF", THEME_ACCENT_LT())
+            end if
             slbl = m.playerMenu.CreateChild("Label")
-            slbl.translation = [SUB_X + 40, sy]
-            slbl.width = SUB_W - 80 : slbl.height = ROW_H
+            slbl.translation = [SUB_X + 72, sy]
+            slbl.width = SUB_W - 104 : slbl.height = ROW_H
             slbl.vertAlign = "center" : slbl.ellipsisText = "..."
-            slbl.text = prefix + SafeStr(si.label)
+            slbl.text = SafeStr(si.label)
             slbl.font = FormatMenuText("", 21, sfoc or sact)
             slbl.color = Tern(sfoc, "0xFFFFFFFF", Tern(sact, THEME_ACCENT_LT(), "0xE2E8F0FF"))
         end for

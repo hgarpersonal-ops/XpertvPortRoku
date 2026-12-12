@@ -19,6 +19,7 @@ sub RunSrt()
     else
         text = xfer.GetToString()
     end if
+    DeleteFile(tmp)
     if text = invalid or text = "" then
         m.top.cues = []
         return
@@ -95,20 +96,31 @@ function Cp1252(b as Integer) as Integer
 end function
 function ParseSrt(text as String) as Object
     cues = []
-    blockRx = CreateObject("roRegex", "\r?\n\r?\n+", "")
-    lineRx  = CreateObject("roRegex", "\r?\n", "")
-    tsRx    = CreateObject("roRegex", "(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)", "")
+    norm = text.Replace(Chr(13) + Chr(10), Chr(10)).Replace(Chr(13), Chr(10))
+    blockRx = CreateObject("roRegex", "\n[ \t]*\n+", "")
+    tsRx3   = CreateObject("roRegex", "(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)", "")
+    tsRx2   = CreateObject("roRegex", "(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+)[,.](\d+)", "")
     tagRx   = CreateObject("roRegex", "<[^>]+>|\{[^}]*\}", "")
-    blocks = blockRx.Split(text)
+    blocks = blockRx.Split(norm)
     for each block in blocks
-        cue = ParseBlock(block, lineRx, tsRx, tagRx)
+        cue = ParseBlock(block, tsRx3, tsRx2, tagRx)
         if cue <> invalid then cues.Push(cue)
+    end for
+    ' Insertion sort por tiempo de inicio ascendente
+    for i = 1 to cues.Count() - 1
+        cur = cues[i]
+        j = i - 1
+        while j >= 0 and cues[j].s > cur.s
+            cues[j + 1] = cues[j]
+            j = j - 1
+        end while
+        cues[j + 1] = cur
     end for
     return cues
 end function
-function ParseBlock(block as Dynamic, lineRx as Object, tsRx as Object, tagRx as Object) as Dynamic
+function ParseBlock(block as Dynamic, tsRx3 as Object, tsRx2 as Object, tagRx as Object) as Dynamic
     if block = invalid or Len(block) = 0 then return invalid
-    lines = lineRx.Split(block)
+    lines = block.Split(Chr(10))
     tsIdx = -1
     for i = 0 to lines.Count() - 1
         if Instr(1, lines[i], "-->") > 0 then
@@ -117,23 +129,41 @@ function ParseBlock(block as Dynamic, lineRx as Object, tsRx as Object, tagRx as
         end if
     end for
     if tsIdx < 0 then return invalid
-    mm = tsRx.Match(lines[tsIdx])
-    if mm.Count() < 9 then return invalid
-    startS = HmsToSec(mm[1], mm[2], mm[3], mm[4])
-    endS   = HmsToSec(mm[5], mm[6], mm[7], mm[8])
+    mm = tsRx3.Match(lines[tsIdx])
+    if mm.Count() >= 9
+        startS = HmsToSec(mm[1], mm[2], mm[3], mm[4])
+        endS   = HmsToSec(mm[5], mm[6], mm[7], mm[8])
+    else
+        mm2 = tsRx2.Match(lines[tsIdx])
+        if mm2.Count() < 7 then return invalid
+        startS = HmsToSec("0", mm2[1], mm2[2], mm2[3])
+        endS   = HmsToSec("0", mm2[4], mm2[5], mm2[6])
+    end if
     if endS <= startS then return invalid
     txt = ""
     for j = tsIdx + 1 to lines.Count() - 1
         ln = lines[j]
-        if ln <> invalid and Len(ln) > 0
+        if ln <> invalid and Len(ln.Trim()) > 0
             if txt <> "" then txt = txt + Chr(10)
-            txt = txt + ln
+            txt = txt + ln.Trim()
         end if
     end for
     txt = tagRx.ReplaceAll(txt, "")
+    txt = DecodeHtmlEntities(txt).Trim()
     if txt = "" then return invalid
     return { s: startS, e: endS, t: txt }
 end function
+function DecodeHtmlEntities(s as String) as String
+    if Instr(1, s, "&") = 0 then return s
+    out = s.Replace("&nbsp;", " ")
+    out = out.Replace("&quot;", Chr(34))
+    out = out.Replace("&#39;", "'")
+    out = out.Replace("&lt;", "<")
+    out = out.Replace("&gt;", ">")
+    out = out.Replace("&amp;", "&")
+    return out
+end function
 function HmsToSec(h as String, mn as String, s as String, ms as String) as Float
-    return Val(h) * 3600.0 + Val(mn) * 60.0 + Val(s) + Val(ms) / 1000.0
+    msNorm = Left(ms + "000", 3)
+    return Val(h) * 3600.0 + Val(mn) * 60.0 + Val(s) + Val(msNorm) / 1000.0
 end function

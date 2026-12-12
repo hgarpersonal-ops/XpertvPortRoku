@@ -85,6 +85,7 @@ function Api_PortalHeaders(k as Object) as Object
     if traceId = "" then traceId = "00000000-0000-4000-8000-000000000000"
     h["X-Request-Trace"] = traceId
     h["X-Client-Meta"]   = v4a16(traceId + salt)
+    h["Accept-Language"] = "es-419,es;q=0.9"
     return h
 end function
 function Api_BuildPortalUrls(op as String, k as Object) as Object
