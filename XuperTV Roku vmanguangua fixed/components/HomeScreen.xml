@@ -5,6 +5,8 @@
     <field id="halt" type="boolean" alwaysNotify="true" />
     <field id="hardwareInfo" type="assocarray" />
     <field id="showSettings" type="boolean" alwaysNotify="true" />
+    <field id="planBadgeText" type="string" value="" />
+    <field id="planBadgeWarn" type="boolean" value="false" />
     <function name="ClearHistoryMemory" />
     <function name="ClearFavoritesMemory" />
   </interface>
@@ -31,6 +33,14 @@
         <Label id="sectionSub" text="" translation="[0,100]" width="1200" height="30" color="0x9CA3B8FF" visible="true">
           <Font role="font" uri="font:SystemFontFile" size="19" />
         </Label>
+
+        <Group id="planPillGroup" translation="[1118,-2]" visible="false">
+          <Poster id="planPillBorder" uri="pkg:/images/ui/badge_pill.9.png" width="250" height="42" blendColor="0x7C3AEDAA" />
+          <Poster id="planPillBg" uri="pkg:/images/ui/badge_pill.9.png" width="246" height="38" translation="[2,2]" blendColor="0x1A1035E6" />
+          <Label id="planLabel" text="" translation="[10,2]" width="230" height="38" horizAlign="center" vertAlign="center" ellipsisText="..." color="0xE9D5FFFF">
+            <Font role="font" uri="font:BoldSystemFontFile" size="17" />
+          </Label>
+        </Group>
 
         <Poster id="clockPillBorder" uri="pkg:/images/ui/badge_pill.9.png" width="160" height="42" translation="[1382,-2]" blendColor="0xFFFFFF38" />
         <Poster id="clockPill" uri="pkg:/images/ui/badge_pill.9.png" width="156" height="38" translation="[1384,0]" blendColor="0x161B26D8" />

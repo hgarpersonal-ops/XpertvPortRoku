@@ -11,6 +11,11 @@ sub init()
     m.sectionTitle = m.top.FindNode("sectionTitle")
     m.sectionSub   = m.top.FindNode("sectionSub")
     m.clockLabel   = m.top.FindNode("clockLabel")
+    m.planPillGroup  = m.top.FindNode("planPillGroup")
+    m.planPillBorder = m.top.FindNode("planPillBorder")
+    m.planLabel      = m.top.FindNode("planLabel")
+    m.top.ObserveField("planBadgeText", "OnPlanBadgeChanged")
+    OnPlanBadgeChanged(invalid)
     m.titleAccent  = m.top.FindNode("titleAccent")
     m.hardwareLabel = m.top.FindNode("hardwareLabel")
     m.hardwareSummary = m.top.FindNode("hardwareSummary")
@@ -5081,3 +5086,18 @@ function Min(a as Integer, b as Integer) as Integer
     if a < b then return a
     return b
 end function
+sub OnPlanBadgeChanged(event as Dynamic)
+    if m.planPillGroup = invalid or m.planLabel = invalid then return
+    txt = SafeStr(m.top.planBadgeText).Trim()
+    m.planLabel.text = txt
+    m.planPillGroup.visible = (txt <> "")
+    if m.planPillBorder <> invalid
+        if m.top.planBadgeWarn = true
+            m.planPillBorder.blendColor = "0xF59E0BCC"
+            m.planLabel.color = "0xFEF08AFF"
+        else
+            m.planPillBorder.blendColor = "0x7C3AEDAA"
+            m.planLabel.color = "0xE9D5FFFF"
+        end if
+    end if
+end sub

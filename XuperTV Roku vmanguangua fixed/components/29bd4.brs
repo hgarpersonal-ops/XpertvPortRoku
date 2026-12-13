@@ -136,6 +136,41 @@ sub OnAuthPollFire(event as Object)
     if m.deviceApproved then return
     RunAuthGate(m.nextAuthAction)
 end sub
+sub UpdateHomePlanBadge(res as Object)
+    if m.homeScreen = invalid then return
+    lbl = "Plan Ilimitado"
+    warn = false
+    if res <> invalid and res.expiresAt <> invalid
+        expSec = Int(res.expiresAt / 1000.0)
+        nowSec = CreateObject("roDateTime").AsSeconds()
+        leftSec = expSec - nowSec
+        if leftSec <= 0
+            lbl = "Plan vencido"
+            warn = true
+        else if leftSec < 3600
+            mins = Int((leftSec + 59) / 60)
+            if mins < 1 then mins = 1
+            lbl = "Quedan " + mins.ToStr() + " min"
+            warn = true
+        else if leftSec < 86400
+            hrs = Int((leftSec + 3599) / 3600)
+            if hrs < 1 then hrs = 1
+            lbl = "Quedan " + hrs.ToStr() + " h"
+            warn = true
+        else
+            daysLeft = Int((leftSec + 43200) / 86400)
+            if daysLeft < 1 then daysLeft = 1
+            if daysLeft = 1
+                lbl = "Queda 1 día"
+            else
+                lbl = "Quedan " + daysLeft.ToStr() + " días"
+            end if
+            if daysLeft <= 3 then warn = true
+        end if
+    end if
+    m.homeScreen.planBadgeWarn = warn
+    m.homeScreen.planBadgeText = lbl
+end sub
 sub OnAuthGateResult(event as Object)
     res = ParseJson(SafeStr(event.GetData()))
     if res = invalid or SafeStr(res.status) = "net_error"
@@ -150,6 +185,7 @@ sub OnAuthGateResult(event as Object)
             m.pairPollTimer.control = "stop"
             m.pairPollTimer = invalid
         end if
+        UpdateHomePlanBadge(res)
         m.setupScreen.pairState = ""
         m.setupScreen.pairCode  = ""
         TryEnterHome()
