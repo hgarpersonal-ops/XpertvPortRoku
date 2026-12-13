@@ -31,6 +31,11 @@ sub RunAuthGateTask()
     if act = "status"
         ut.SetUrl(BASE_URL + "/api/status?deviceId=" + ut.Escape(devId))
         ok = ut.AsyncGetToString()
+    else if act = "trial"
+        ut.SetUrl(BASE_URL + "/api/trial")
+        ut.AddHeader("Content-Type", "application/json")
+        body = FormatJson({ "deviceId": devId, "model": mdl, "name": dname })
+        ok = ut.AsyncPostFromString(body)
     else
         ut.SetUrl(BASE_URL + "/api/pair")
         ut.AddHeader("Content-Type", "application/json")

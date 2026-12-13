@@ -6,6 +6,8 @@
     <field id="pairCode" type="string" value="" onChange="OnPairChanged" />
     <field id="pairState" type="string" value="" onChange="OnPairChanged" />
     <field id="pairDeviceInfo" type="string" value="" onChange="OnPairChanged" />
+    <field id="canTrial" type="boolean" value="false" onChange="OnPairChanged" />
+    <field id="trialBusy" type="boolean" value="false" onChange="OnPairChanged" />
   </interface>
   <children>
     <Rectangle width="1920" height="1080" color="0x040814FF" />
@@ -67,11 +69,18 @@
       <Label text="Optimizamos la interfaz, la rapidez de respuesta y el soporte nativo en Roku para brindarte una experiencia fluida. Realizamos ajustes continuos en la plataforma, mantenimiento de servidores y actualizaciones constantes en películas, series y TV en vivo para evitar caídas. Este módico aporte cubre la infraestructura y te garantiza soporte directo." translation="[96, 480]" width="908" height="148" horizAlign="center" vertAlign="top" wrap="true" color="0xCBD5E1FF">
         <Font role="font" uri="font:SystemFontFile" size="19" />
       </Label>
-      <Label id="pairFoot" text="Esta pantalla se desbloqueará automáticamente al aprobarse" translation="[50, 670]" width="1000" height="34" horizAlign="center" color="0x94A3B8FF">
-        <Font role="font" uri="font:SystemFontFile" size="21" />
+      <Group id="trialBtnGroup" translation="[280, 656]" visible="false">
+        <Poster uri="pkg:/images/ui/pill_white.9.png" width="544" height="58" translation="[-2, -2]" blendColor="0xFFFFFFFF" />
+        <Poster uri="pkg:/images/ui/pill_white.9.png" width="540" height="54" blendColor="0x15803DFF" />
+        <Label id="trialBtnLbl" text="OK  ·  Activar Prueba Gratis 24h" width="540" height="54" horizAlign="center" vertAlign="center" color="0xFFFFFFFF">
+          <Font role="font" uri="font:BoldSystemFontFile" size="22" />
+        </Label>
+      </Group>
+      <Label id="pairFoot" text="Esta pantalla se desbloqueará automáticamente al aprobarse" translation="[50, 722]" width="1000" height="32" horizAlign="center" color="0x94A3B8FF">
+        <Font role="font" uri="font:SystemFontFile" size="20" />
       </Label>
-      <Label id="pairModelLbl" text="" translation="[50, 722]" width="1000" height="30" horizAlign="center" color="0x64748BFF">
-        <Font role="font" uri="font:SystemFontFile" size="18" />
+      <Label id="pairModelLbl" text="" translation="[50, 758]" width="1000" height="28" horizAlign="center" color="0x64748BFF">
+        <Font role="font" uri="font:SystemFontFile" size="17" />
       </Label>
     </Group>
   </children>
@@ -85,6 +94,8 @@
         m.pairSub      = m.top.FindNode("pairSub")
         m.pairCodeLbl  = m.top.FindNode("pairCodeLbl")
         m.pairModelLbl = m.top.FindNode("pairModelLbl")
+        m.trialBtnGroup = m.top.FindNode("trialBtnGroup")
+        m.trialBtnLbl   = m.top.FindNode("trialBtnLbl")
     end sub
     sub OnBusyChanged()
         b = (m.top.busy = true)
@@ -124,6 +135,16 @@
             info = m.top.pairDeviceInfo
             if info = invalid then info = ""
             m.pairModelLbl.text = info
+        end if
+        if m.trialBtnGroup <> invalid
+            m.trialBtnGroup.visible = (show and m.top.canTrial = true)
+        end if
+        if m.trialBtnLbl <> invalid
+            if m.top.trialBusy = true
+                m.trialBtnLbl.text = "Activando prueba de 24h..."
+            else
+                m.trialBtnLbl.text = "OK  ·  Activar Prueba Gratis 24h"
+            end if
         end if
     end sub
     ]]>

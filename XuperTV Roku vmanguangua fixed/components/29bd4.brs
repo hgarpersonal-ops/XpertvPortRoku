@@ -17,6 +17,8 @@ sub init()
     m.lastOtaAt    = 0
     m.otaTask      = invalid
     m.deviceApproved = false
+    m.canTrial       = false
+    m.trialRequesting = false
     m.pairTask       = invalid
     m.pairPollTimer  = invalid
     m.nextAuthAction = "status"
@@ -186,13 +188,24 @@ sub OnAuthGateResult(event as Object)
             m.pairPollTimer = invalid
         end if
         UpdateHomePlanBadge(res)
+        m.canTrial = false
+        m.trialRequesting = false
+        m.setupScreen.canTrial  = false
+        m.setupScreen.trialBusy = false
         m.setupScreen.pairState = ""
         m.setupScreen.pairCode  = ""
         TryEnterHome()
     else if st = "unregistered"
+        m.trialRequesting = false
+        m.setupScreen.trialBusy = false
         ScheduleAuthPoll(2.0, "pair")
     else
         m.deviceApproved = false
+        m.trialRequesting = false
+        m.setupScreen.trialBusy = false
+        canT = (res.trialUsed <> true and st <> "revoked")
+        m.canTrial = canT
+        m.setupScreen.canTrial = canT
         code = SafeStr(res.code).Trim()
         if code = ""
             ScheduleAuthPoll(2.0, "pair")
@@ -205,6 +218,14 @@ sub OnAuthGateResult(event as Object)
 end sub
 function onKeyEvent(key as String, press as Boolean) as Boolean
     if not press then return false
+    if m.setupScreen <> invalid and m.setupScreen.visible and not m.deviceApproved and m.canTrial = true and not m.trialRequesting
+        if key = "OK" or key = "select"
+            m.trialRequesting = true
+            m.setupScreen.trialBusy = true
+            RunAuthGate("trial")
+            return true
+        end if
+    end if
     if not m.introDone and (key = "OK" or key = "play" or key = "select")
         FinishIntro()
         return true
