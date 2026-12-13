@@ -59,8 +59,8 @@
       <Label text="¿POR QUÉ SE COBRA UN MÓDICO APORTE?" translation="[96, 414]" width="908" height="32" horizAlign="center" color="0xC084FCFF">
         <Font role="font" uri="font:BoldSystemFontFile" size="19" />
       </Label>
-      <Label text="Para mantener la app estable y evitar caídas, realizamos ajustes continuos en la plataforma, mantenimiento de servidores y actualizaciones constantes en películas, series y TV en vivo. Este módico aporte cubre la infraestructura y te garantiza soporte directo." translation="[96, 452]" width="908" height="136" horizAlign="center" vertAlign="top" wrap="true" color="0xCBD5E1FF">
-        <Font role="font" uri="font:SystemFontFile" size="20" />
+      <Label text="Optimizamos la interfaz, la rapidez de respuesta y el soporte nativo en Roku para brindarte una experiencia fluida. Realizamos ajustes continuos en la plataforma, mantenimiento de servidores y actualizaciones constantes en películas, series y TV en vivo para evitar caídas. Este módico aporte cubre la infraestructura y te garantiza soporte directo." translation="[96, 450]" width="908" height="142" horizAlign="center" vertAlign="top" wrap="true" color="0xCBD5E1FF">
+        <Font role="font" uri="font:SystemFontFile" size="19" />
       </Label>
       <Label id="pairFoot" text="Esta pantalla se desbloqueará automáticamente al aprobarse" translation="[50, 628]" width="1000" height="36" horizAlign="center" color="0x94A3B8FF">
         <Font role="font" uri="font:SystemFontFile" size="21" />
