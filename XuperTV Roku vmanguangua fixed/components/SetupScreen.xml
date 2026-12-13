@@ -34,38 +34,43 @@
       translation="[460, 992]">
       <Font role="font" uri="font:MediumBoldSystemFont" size="24" />
     </Label>
-    <Group id="pairCard" visible="false" translation="[410, 140]">
-      <Poster uri="pkg:/images/ui/card_white.9.png" width="1104" height="764" translation="[-2, -2]" blendColor="0xFFFFFF44" />
-      <Poster uri="pkg:/images/ui/card_white.9.png" width="1100" height="760" blendColor="0x0E1220F4" />
+    <Group id="pairCard" visible="false" translation="[410, 118]">
+      <Poster uri="pkg:/images/ui/card_white.9.png" width="1104" height="804" translation="[-2, -2]" blendColor="0xFFFFFF44" />
+      <Poster uri="pkg:/images/ui/card_white.9.png" width="1100" height="800" blendColor="0x0E1220F4" />
       <Rectangle width="1100" height="6" translation="[0, 0]" color="0x7C3AEDFF" />
-      <Label text="ACTIVACIÓN DE DISPOSITIVO" translation="[50, 34]" width="1000" height="44" horizAlign="center" color="0xC084FCFF">
+      <Label text="ACTIVACIÓN DE DISPOSITIVO" translation="[50, 28]" width="1000" height="42" horizAlign="center" color="0xC084FCFF">
         <Font role="font" uri="font:BoldSystemFontFile" size="30" />
       </Label>
-      <Label id="pairSub" text="Envía este código para activar tu dispositivo Roku:" translation="[70, 86]" width="960" height="58" horizAlign="center" vertAlign="center" wrap="true" color="0xE2E8F0FF">
-        <Font role="font" uri="font:SystemFontFile" size="23" />
+      <Label id="pairSub" text="Envía este código para activar tu dispositivo Roku:" translation="[70, 76]" width="960" height="52" horizAlign="center" vertAlign="center" wrap="true" color="0xE2E8F0FF">
+        <Font role="font" uri="font:SystemFontFile" size="22" />
       </Label>
-      <Poster uri="pkg:/images/ui/card_white.9.png" width="548" height="136" translation="[276, 156]" blendColor="0x7C3AEDCC" />
-      <Poster uri="pkg:/images/ui/card_white.9.png" width="540" height="128" translation="[280, 160]" blendColor="0x1A1035FF" />
-      <Label id="pairCodeLbl" text="--- ---" translation="[280, 160]" width="540" height="128" horizAlign="center" vertAlign="center" color="0xFFFFFFFF">
-        <Font role="font" uri="font:BoldSystemFontFile" size="70" />
+      <Poster uri="pkg:/images/ui/card_white.9.png" width="548" height="128" translation="[276, 138]" blendColor="0x7C3AEDCC" />
+      <Poster uri="pkg:/images/ui/card_white.9.png" width="540" height="120" translation="[280, 142]" blendColor="0x1A1035FF" />
+      <Label id="pairCodeLbl" text="--- ---" translation="[280, 142]" width="540" height="120" horizAlign="center" vertAlign="center" color="0xFFFFFFFF">
+        <Font role="font" uri="font:BoldSystemFontFile" size="68" />
       </Label>
-      <Poster uri="pkg:/images/ui/pill_white.9.png" width="744" height="62" translation="[178, 312]" blendColor="0xA855F7AA" />
-      <Poster uri="pkg:/images/ui/pill_white.9.png" width="740" height="58" translation="[180, 314]" blendColor="0x2E1065EA" />
-      <Label id="pairContactLbl" text="Obtén tu código al +58 4241435747" translation="[180, 314]" width="740" height="58" horizAlign="center" vertAlign="center" color="0xF3E8FFFF">
+      <Poster uri="pkg:/images/ui/pill_white.9.png" width="744" height="58" translation="[178, 282]" blendColor="0xA855F7AA" />
+      <Poster uri="pkg:/images/ui/pill_white.9.png" width="740" height="54" translation="[180, 284]" blendColor="0x2E1065EA" />
+      <Label id="pairContactLbl" text="Obtén tu código al +58 4241435747" translation="[180, 284]" width="740" height="54" horizAlign="center" vertAlign="center" color="0xF3E8FFFF">
         <Font role="font" uri="font:BoldSystemFontFile" size="24" />
       </Label>
-      <Poster uri="pkg:/images/ui/card_white.9.png" width="964" height="208" translation="[68, 396]" blendColor="0xFFFFFF22" />
-      <Poster uri="pkg:/images/ui/card_white.9.png" width="960" height="204" translation="[70, 398]" blendColor="0x161B2EE8" />
-      <Label text="¿POR QUÉ SE COBRA UN MÓDICO APORTE?" translation="[96, 414]" width="908" height="32" horizAlign="center" color="0xC084FCFF">
+      <Poster uri="pkg:/images/ui/pill_white.9.png" width="964" height="52" translation="[68, 356]" blendColor="0x7C3AED66" />
+      <Poster uri="pkg:/images/ui/pill_white.9.png" width="960" height="48" translation="[70, 358]" blendColor="0x1B1438EE" />
+      <Label id="pairPlansLbl" text="Planes:  Prueba 24h Gratis  ·  Mensual $2  ·  Trimestral $5  ·  Anual $14" translation="[84, 358]" width="932" height="48" horizAlign="center" vertAlign="center" color="0xE9D5FFFF">
+        <Font role="font" uri="font:BoldSystemFontFile" size="20" />
+      </Label>
+      <Poster uri="pkg:/images/ui/card_white.9.png" width="964" height="222" translation="[68, 424]" blendColor="0xFFFFFF22" />
+      <Poster uri="pkg:/images/ui/card_white.9.png" width="960" height="218" translation="[70, 426]" blendColor="0x161B2EE8" />
+      <Label text="¿POR QUÉ SE COBRA UN MÓDICO APORTE?" translation="[96, 442]" width="908" height="32" horizAlign="center" color="0xC084FCFF">
         <Font role="font" uri="font:BoldSystemFontFile" size="19" />
       </Label>
-      <Label text="Optimizamos la interfaz, la rapidez de respuesta y el soporte nativo en Roku para brindarte una experiencia fluida. Realizamos ajustes continuos en la plataforma, mantenimiento de servidores y actualizaciones constantes en películas, series y TV en vivo para evitar caídas. Este módico aporte cubre la infraestructura y te garantiza soporte directo." translation="[96, 450]" width="908" height="142" horizAlign="center" vertAlign="top" wrap="true" color="0xCBD5E1FF">
+      <Label text="Optimizamos la interfaz, la rapidez de respuesta y el soporte nativo en Roku para brindarte una experiencia fluida. Realizamos ajustes continuos en la plataforma, mantenimiento de servidores y actualizaciones constantes en películas, series y TV en vivo para evitar caídas. Este módico aporte cubre la infraestructura y te garantiza soporte directo." translation="[96, 480]" width="908" height="148" horizAlign="center" vertAlign="top" wrap="true" color="0xCBD5E1FF">
         <Font role="font" uri="font:SystemFontFile" size="19" />
       </Label>
-      <Label id="pairFoot" text="Esta pantalla se desbloqueará automáticamente al aprobarse" translation="[50, 628]" width="1000" height="36" horizAlign="center" color="0x94A3B8FF">
+      <Label id="pairFoot" text="Esta pantalla se desbloqueará automáticamente al aprobarse" translation="[50, 670]" width="1000" height="34" horizAlign="center" color="0x94A3B8FF">
         <Font role="font" uri="font:SystemFontFile" size="21" />
       </Label>
-      <Label id="pairModelLbl" text="" translation="[50, 682]" width="1000" height="30" horizAlign="center" color="0x64748BFF">
+      <Label id="pairModelLbl" text="" translation="[50, 722]" width="1000" height="30" horizAlign="center" color="0x64748BFF">
         <Font role="font" uri="font:SystemFontFile" size="18" />
       </Label>
     </Group>
