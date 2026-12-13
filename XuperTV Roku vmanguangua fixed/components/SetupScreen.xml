@@ -3,6 +3,9 @@
   <interface>
     <field id="status" type="string" value="" onChange="OnStatusChanged" />
     <field id="busy" type="boolean" value="false" onChange="OnBusyChanged" />
+    <field id="pairCode" type="string" value="" onChange="OnPairChanged" />
+    <field id="pairState" type="string" value="" onChange="OnPairChanged" />
+    <field id="pairDeviceInfo" type="string" value="" onChange="OnPairChanged" />
   </interface>
   <children>
     <Rectangle width="1920" height="1080" color="0x040814FF" />
@@ -31,6 +34,28 @@
       translation="[460, 992]">
       <Font role="font" uri="font:MediumBoldSystemFont" size="24" />
     </Label>
+    <Group id="pairCard" visible="false" translation="[490, 270]">
+      <Poster uri="pkg:/images/ui/card_white.9.png" width="944" height="504" translation="[-2, -2]" blendColor="0xFFFFFF44" />
+      <Poster uri="pkg:/images/ui/card_white.9.png" width="940" height="500" blendColor="0x0E1220F2" />
+      <Rectangle width="940" height="6" translation="[0, 0]" color="0x7C3AEDFF" />
+      <Label text="ACTIVACIÓN DE DISPOSITIVO" translation="[48, 42]" width="844" height="44" horizAlign="center" color="0xC084FCFF">
+        <Font role="font" uri="font:BoldSystemFontFile" size="30" />
+      </Label>
+      <Label id="pairSub" text="Envía este código al administrador para autorizar este Roku:" translation="[64, 102]" width="812" height="68" horizAlign="center" vertAlign="center" wrap="true" color="0xE2E8F0FF">
+        <Font role="font" uri="font:SystemFontFile" size="24" />
+      </Label>
+      <Poster uri="pkg:/images/ui/card_white.9.png" width="524" height="136" translation="[208, 194]" blendColor="0x7C3AEDCC" />
+      <Poster uri="pkg:/images/ui/card_white.9.png" width="516" height="128" translation="[212, 198]" blendColor="0x1A1035FF" />
+      <Label id="pairCodeLbl" text="--- ---" translation="[212, 198]" width="516" height="128" horizAlign="center" vertAlign="center" color="0xFFFFFFFF">
+        <Font role="font" uri="font:BoldSystemFontFile" size="70" />
+      </Label>
+      <Label id="pairFoot" text="Esta pantalla se desbloqueará automáticamente al aprobarse" translation="[48, 366]" width="844" height="36" horizAlign="center" color="0x94A3B8FF">
+        <Font role="font" uri="font:SystemFontFile" size="21" />
+      </Label>
+      <Label id="pairModelLbl" text="" translation="[48, 420]" width="844" height="30" horizAlign="center" color="0x64748BFF">
+        <Font role="font" uri="font:SystemFontFile" size="18" />
+      </Label>
+    </Group>
   </children>
   <script type="text/brightscript">
     <![CDATA[
@@ -38,6 +63,10 @@
         m.loadBarGroup = m.top.FindNode("loadBarGroup")
         m.loadBarAnim  = m.top.FindNode("loadBarAnim")
         m.setupHint    = m.top.FindNode("setupHint")
+        m.pairCard     = m.top.FindNode("pairCard")
+        m.pairSub      = m.top.FindNode("pairSub")
+        m.pairCodeLbl  = m.top.FindNode("pairCodeLbl")
+        m.pairModelLbl = m.top.FindNode("pairModelLbl")
     end sub
     sub OnBusyChanged()
         b = (m.top.busy = true)
@@ -52,6 +81,31 @@
         if m.setupHint <> invalid
             m.setupHint.text = txt
             m.setupHint.visible = (txt <> "")
+        end if
+    end sub
+    sub OnPairChanged()
+        st = m.top.pairState
+        if st = invalid then st = ""
+        show = (st = "pending" or st = "revoked" or st = "expired")
+        if m.pairCard <> invalid then m.pairCard.visible = show
+        if m.pairSub <> invalid
+            if st = "revoked"
+                m.pairSub.text = "El acceso de este dispositivo fue pausado. Envía este código para reactivarlo:"
+            else if st = "expired"
+                m.pairSub.text = "Tu acceso venció. Envía este código al administrador para renovar:"
+            else
+                m.pairSub.text = "Envía este código al administrador para autorizar este Roku:"
+            end if
+        end if
+        if m.pairCodeLbl <> invalid
+            c = m.top.pairCode
+            if c = invalid then c = ""
+            m.pairCodeLbl.text = c
+        end if
+        if m.pairModelLbl <> invalid
+            info = m.top.pairDeviceInfo
+            if info = invalid then info = ""
+            m.pairModelLbl.text = info
         end if
     end sub
     ]]>

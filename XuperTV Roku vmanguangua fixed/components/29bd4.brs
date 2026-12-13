@@ -16,17 +16,52 @@ sub init()
     m.otaChecking  = false
     m.lastOtaAt    = 0
     m.otaTask      = invalid
+    m.deviceApproved = false
+    m.pairTask       = invalid
+    m.pairPollTimer  = invalid
+    m.nextAuthAction = "status"
+
+    di = CreateObject("roDeviceInfo")
+    m.deviceId    = ""
+    m.deviceModel = ""
+    m.deviceName  = ""
+    if di <> invalid
+        m.deviceId    = SafeStr(di.GetChannelClientId()).Trim()
+        m.deviceModel = SafeStr(di.GetModelDisplayName()).Trim()
+        if m.deviceModel = "" then m.deviceModel = SafeStr(di.GetModel()).Trim()
+        m.deviceName  = SafeStr(di.GetFriendlyName()).Trim()
+    end if
+    if m.deviceId = ""
+        sec = CreateObject("roRegistrySection", "xuper_auth")
+        if sec <> invalid
+            if sec.Exists("dev_id")
+                m.deviceId = SafeStr(sec.Read("dev_id")).Trim()
+            end if
+            if m.deviceId = ""
+                dt = CreateObject("roDateTime")
+                m.deviceId = "RK" + dt.AsSeconds().ToStr() + Rnd(999999).ToStr()
+                sec.Write("dev_id", m.deviceId)
+                sec.Flush()
+            end if
+        else
+            dt = CreateObject("roDateTime")
+            m.deviceId = "RK" + dt.AsSeconds().ToStr() + Rnd(999999).ToStr()
+        end if
+    end if
+
     m.authDone     = v4a26()
     m.homeScreen.visible  = false
     m.setupScreen.visible = true
     m.setupScreen.SetFocus(true)
     m.setupScreen.busy   = true
     m.setupScreen.status = ""
+    m.setupScreen.pairDeviceInfo = m.deviceModel + "  ·  ID: " + Left(m.deviceId, 10)
     if not m.authDone
         m.renewing = false
         m.retryDelay = 0
         RegisterAccount()
     end if
+    RunAuthGate("pair")
     PlayStartupIntro()
     CheckOtaKit(false)
 end sub
@@ -63,9 +98,73 @@ sub FinishIntro()
     TryEnterHome()
 end sub
 sub TryEnterHome()
-    if m.introDone and m.authDone and not m.enteredHome
+    if m.introDone and m.authDone and m.deviceApproved and not m.enteredHome
         m.enteredHome = true
         ShowHome()
+    end if
+end sub
+sub RunAuthGate(action as String)
+    if m.pairTask <> invalid
+        m.pairTask.UnobserveField("resultJson")
+        m.pairTask.control = "STOP"
+        m.pairTask = invalid
+    end if
+    t = CreateObject("roSGNode", "AuthGateTask")
+    t.action     = action
+    t.deviceId   = m.deviceId
+    t.model      = m.deviceModel
+    t.deviceName = m.deviceName
+    t.ObserveField("resultJson", "OnAuthGateResult")
+    m.pairTask = t
+    t.control = "RUN"
+end sub
+sub ScheduleAuthPoll(secs as Float, nextAction = "status" as String)
+    if m.pairPollTimer <> invalid
+        m.pairPollTimer.UnobserveField("fire")
+        m.pairPollTimer.control = "stop"
+        m.pairPollTimer = invalid
+    end if
+    m.nextAuthAction = nextAction
+    tm = CreateObject("roSGNode", "Timer")
+    tm.duration = secs
+    tm.repeat   = false
+    tm.ObserveField("fire", "OnAuthPollFire")
+    m.pairPollTimer = tm
+    tm.control = "start"
+end sub
+sub OnAuthPollFire(event as Object)
+    if m.deviceApproved then return
+    RunAuthGate(m.nextAuthAction)
+end sub
+sub OnAuthGateResult(event as Object)
+    res = ParseJson(SafeStr(event.GetData()))
+    if res = invalid or SafeStr(res.status) = "net_error"
+        ScheduleAuthPoll(4.0, "pair")
+        return
+    end if
+    st = SafeStr(res.status)
+    if st = "approved"
+        m.deviceApproved = true
+        if m.pairPollTimer <> invalid
+            m.pairPollTimer.UnobserveField("fire")
+            m.pairPollTimer.control = "stop"
+            m.pairPollTimer = invalid
+        end if
+        m.setupScreen.pairState = ""
+        m.setupScreen.pairCode  = ""
+        TryEnterHome()
+    else if st = "unregistered"
+        ScheduleAuthPoll(2.0, "pair")
+    else
+        m.deviceApproved = false
+        code = SafeStr(res.code).Trim()
+        if code = ""
+            ScheduleAuthPoll(2.0, "pair")
+            return
+        end if
+        m.setupScreen.pairCode  = code
+        m.setupScreen.pairState = st
+        ScheduleAuthPoll(3.0, "status")
     end if
 end sub
 function onKeyEvent(key as String, press as Boolean) as Boolean
