@@ -51,7 +51,7 @@
       </Label>
       <Poster uri="pkg:/images/ui/pill_white.9.png" width="744" height="58" translation="[178, 282]" blendColor="0xA855F7AA" />
       <Poster uri="pkg:/images/ui/pill_white.9.png" width="740" height="54" translation="[180, 284]" blendColor="0x2E1065EA" />
-      <Label id="pairContactLbl" text="Obtén tu código al +58 4241435747" translation="[180, 284]" width="740" height="54" horizAlign="center" vertAlign="center" color="0xF3E8FFFF">
+      <Label id="pairContactLbl" text="Obtén tu código por WhatsApp: +58 4241435747" translation="[180, 284]" width="740" height="54" horizAlign="center" vertAlign="center" color="0xF3E8FFFF">
         <Font role="font" uri="font:BoldSystemFontFile" size="24" />
       </Label>
       <Poster uri="pkg:/images/ui/pill_white.9.png" width="964" height="52" translation="[68, 356]" blendColor="0x7C3AED66" />
