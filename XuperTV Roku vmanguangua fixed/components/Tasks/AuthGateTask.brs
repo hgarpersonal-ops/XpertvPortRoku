@@ -24,6 +24,8 @@ sub RunAuthGateTask()
     ut.SetMessagePort(port)
     ut.SetCertificatesFile("common:/certs/ca-bundle.crt")
     ut.InitClientCertificates()
+    ut.AddHeader("User-Agent", "XuperTV-Roku/51")
+    ut.RetainBodyOnError(true)
 
     ok = false
     if act = "status"
@@ -32,7 +34,7 @@ sub RunAuthGateTask()
     else
         ut.SetUrl(BASE_URL + "/api/pair")
         ut.AddHeader("Content-Type", "application/json")
-        body = FormatJson({ deviceId: devId, model: mdl, name: dname })
+        body = FormatJson({ "deviceId": devId, "model": mdl, "name": dname })
         ok = ut.AsyncPostFromString(body)
     end if
 
@@ -41,11 +43,17 @@ sub RunAuthGateTask()
         if type(msg) = "roUrlEvent"
             httpCode = msg.GetResponseCode()
             resp = msg.GetString()
-            if httpCode = 200 and resp <> invalid and resp.Trim() <> ""
+            if resp = invalid then resp = ""
+            print "[XuperAuthGate] act="; act; " http="; httpCode; " resp="; Left(resp, 160)
+            if httpCode = 200 and resp.Trim() <> ""
                 m.top.resultJson = resp
                 return
             end if
+        else
+            print "[XuperAuthGate] timeout act="; act
         end if
+    else
+        print "[XuperAuthGate] async failed act="; act
     end if
 
     m.top.resultJson = "{""status"":""net_error""}"
